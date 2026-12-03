@@ -509,6 +509,21 @@
 			"index": 79,
 			"name": "openwebpage",
 			"comment": "웹 페이지 열기"
+		},
+		{
+			"index": 80,
+			"name": "restpostform",
+			"comment": "HTTPS POST Form 요청 및 응답 필드 DOM 전개"
+		},
+		{
+			"index": 81,
+			"name": "restpostreset",
+			"comment": "진행 중인 POST 응답 무효화"
+		},
+		{
+			"index": 82,
+			"name": "getunicodetext",
+			"comment": "Unicode Escape 스트링을 UTF-8로 변환"
 		}
 	],
 	"focused_glue": {
@@ -6624,6 +6639,225 @@
 				}
 			],
 			"param_height": 340
+		},
+		{
+			"name": "restpostform",
+			"comment": {
+				"ko": "HTTPS POST Form 요청 및 응답 필드 DOM 전개",
+				"en": "Send an HTTPS form POST and publish selected response fields to DOM",
+				"ja": "HTTPSのフォームPOSTを送り、選択した応答項目をDOMに展開"
+			},
+			"param": [
+				{
+					"name": "DomNameD",
+					"comment": {
+						"ko": "응답을 기록할 d.로 시작하는 DOM 경로",
+						"en": "Response DOM path beginning with d.",
+						"ja": "応答を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.reply",
+						"en": "d.demo.reply",
+						"ja": "d.demo.reply"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "HttpsUrl",
+					"comment": {
+						"ko": "HTTPS 서버 주소와 경로. 쿼리·프래그먼트·사용자 정보는 금지",
+						"en": "HTTPS endpoint; no query, fragment or user info",
+						"ja": "HTTPSのエンドポイント。クエリ・フラグメント・ユーザー情報は禁止"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "https://example.com/api",
+						"en": "https://example.com/api",
+						"ja": "https://example.com/api"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "ResponseFields",
+					"comment": {
+						"ko": "쉼표로 구분한 허용 필드명. 첫 필드는 최상위 객체/배열 이름",
+						"en": "Comma-separated allowed fields; first is the top-level object or array",
+						"ja": "カンマ区切りの許可項目。先頭は最上位オブジェクトまたは配列"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "items,name",
+						"en": "items,name",
+						"ja": "items,name"
+					},
+					"offset": 288,
+					"height": 144
+				},
+				{
+					"name": "CallBack",
+					"comment": {
+						"ko": "응답 완료 후 호출할 하위 위젯 Gate. 없으면 빈 문자열",
+						"en": "Subwidget Gate called on completion; empty if not needed",
+						"ja": "完了時に呼ぶサブウィジェットGate。不要なら空文字列"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "on_response",
+						"en": "on_response",
+						"ja": "on_response"
+					},
+					"offset": 432,
+					"height": 144
+				},
+				{
+					"name": "Headers",
+					"comment": {
+						"ko": "추가 HTTP 헤더. 줄마다 이름: 값. 없으면 빈 문자열",
+						"en": "Extra HTTP headers, one name: value per line; empty if unused",
+						"ja": "追加HTTPヘッダー。1行に名前: 値。不要なら空文字列"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "",
+						"en": "",
+						"ja": ""
+					},
+					"offset": 576,
+					"height": 144
+				},
+				{
+					"name": "Key",
+					"comment": {
+						"ko": "Form 키. Value와 함께 쌍으로 반복 전달",
+						"en": "Form key; repeat together with Value as pairs",
+						"ja": "フォームキー。Valueと対にして繰り返す"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "id",
+						"en": "id",
+						"ja": "id"
+					},
+					"offset": 720,
+					"height": 144
+				},
+				{
+					"name": "Value",
+					"comment": {
+						"ko": "Form 값. 키와 값은 자동 URL 인코딩",
+						"en": "Form value; keys and values are URL-encoded automatically",
+						"ja": "フォーム値。キーと値は自動URLエンコード"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "demo",
+						"en": "demo",
+						"ja": "demo"
+					},
+					"offset": 864,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "비동기 호출. 응답은 지정 DOM 아래 .ticket, .status(0 대기/1 응답 검증 성공/-1 오류), .http(0 응답코드 없음), .error, .data.*에 기록됩니다. status=1은 업무상 성공을 보장하지 않습니다. 5개 필수 인자 뒤 Key, Value 쌍을 반복할 수 있습니다. 인증정보를 URL에 넣지 마세요. WASM POST는 미지원입니다.",
+				"en": "Asynchronous. Writes .ticket, .status (0 pending/1 response validated/-1 error), .http (0 no HTTP status), .error and .data.* under the target DOM. Status 1 does not guarantee business success. Repeat Key, Value pairs after five required arguments. Never put credentials in the URL. WASM POST is unsupported.",
+				"ja": "非同期。指定DOM配下に.ticket、.status（0待機/1応答検証成功/-1エラー）、.http（0応答コードなし）、.error、.data.*を記録します。status=1は業務上の成功を保証しません。必須5引数の後にKey、Valueの対を繰り返せます。認証情報をURLに含めないでください。WASMのPOSTは非対応です。"
+			},
+			"source": "glue/glue_network_post.hpp / RegisterRestPostForm",
+			"examples": [
+				{
+					"title": {
+						"ko": "POST Form 조회",
+						"en": "Form POST request",
+						"ja": "フォームPOST照会"
+					},
+					"code": "restpostform('d.demo.reply', 'https://example.com/api', 'items,name', 'on_response', '', 'id', 'demo')",
+					"width": 1264
+				}
+			],
+			"param_height": 1008
+		},
+		{
+			"name": "restpostreset",
+			"comment": {
+				"ko": "진행 중인 POST 응답 무효화",
+				"en": "Invalidate pending form POST replies",
+				"ja": "処理中のフォームPOST応答を無効化"
+			},
+			"param": [],
+			"notes": {
+				"ko": "이전에 시작한 restpostform 요청의 응답을 무효화합니다. 네트워크 전송 취소나 DOM 삭제, 서버 로그아웃은 수행하지 않습니다. 로그아웃·접속 전환 시 기존 응답의 반영을 막을 때 사용합니다.",
+				"en": "Invalidates replies from earlier restpostform requests. Does not cancel network transmission, clear DOM or log out of the server. Use on sign-out or connection changes.",
+				"ja": "以前のrestpostform要求の応答を無効化します。通信の中止、DOMの削除、サーバーログアウトは行いません。ログアウトや接続先変更時に使用します。"
+			},
+			"source": "glue/glue_network_post.hpp / RegisterRestPostForm",
+			"examples": [
+				{
+					"title": {
+						"ko": "이전 응답 무효화",
+						"en": "Invalidate earlier replies",
+						"ja": "以前の応答を無効化"
+					},
+					"code": "restpostreset()",
+					"width": 640
+				}
+			],
+			"param_height": 0
+		},
+		{
+			"name": "getunicodetext",
+			"comment": {
+				"ko": "Unicode Escape 스트링을 UTF-8로 변환",
+				"en": "Convert Unicode escape sequences to UTF-8 text",
+				"ja": "UnicodeエスケープをUTF-8文字列に変換"
+			},
+			"param": [
+				{
+					"name": "Text",
+					"comment": {
+						"ko": "변환할 문자열",
+						"en": "Text to decode",
+						"ja": "変換する文字列"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "\\uc2a4\\ub9c8",
+						"en": "\\u0041\\u0042",
+						"ja": "\\u65e5\\u672c"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "\\uXXXX와 UTF-16 surrogate pair를 한 번 변환합니다. 일반 UTF-8과 잘못된 Escape, \\u0000, 이중 백슬래시는 원문 유지. JSON 문서 전체가 아니라 개별 문자열을 전달합니다. Code 박스에서 반환값을 지역변수에 받습니다.",
+				"en": "Decodes \\uXXXX and UTF-16 surrogate pairs once. Preserves regular UTF-8, malformed escapes, \\u0000 and doubled backslashes. Pass individual strings, not an entire JSON document. Assign the return value in a Code box.",
+				"ja": "\\uXXXXとUTF-16サロゲートペアを一度変換します。通常のUTF-8、不正なエスケープ、\\u0000、二重バックスラッシュは保持。JSON全体ではなく個々の文字列を渡し、Codeボックスで戻り値を受け取ります。"
+			},
+			"source": "glue/glue_network.cpp / getunicodetext",
+			"examples": [
+				{
+					"title": {
+						"ko": "서버 응답 텍스트 변환",
+						"en": "Decode response text",
+						"ja": "応答テキストの変換"
+					},
+					"code": "name = getunicodetext('' @ 'd.demo.response.name')",
+					"width": 820
+				}
+			],
+			"param_height": 144
 		}
 	],
 	"glue_browser": {

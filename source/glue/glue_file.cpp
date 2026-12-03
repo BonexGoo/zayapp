@@ -351,14 +351,47 @@ bool GlueFile::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
         {
             auto FileName = params.Param(0).ToText();
             auto JsonText = params.Param(1).ToText();
+            const BOSS::Context Json(ST_Json, SO_OnlyReference, JsonText);
+            String Base64 = Json("base64").GetText();
+            Base64.Replace("\\/", "/");
+            // BASE64는 암호화 기능이 아니므로 SSL 애드온 없이 디코딩한다.
+            std::string ImageData;
+            uint32 Value = 0;
+            sint32 Bits = 0, DigitCount = 0, PadCount = 0;
+            bool Valid = true;
+            for(sint32 i = 0, iend = Base64.Length(); i < iend; ++i)
+            {
+                const char C = Base64[i];
+                if(C == ' ' || C == '\t' || C == '\r' || C == '\n') continue;
+                if(C == '=')
+                {
+                    ++PadCount;
+                    if(2 < PadCount) {Valid = false; break;}
+                    continue;
+                }
+                const sint32 Digit = ('A' <= C && C <= 'Z')? C - 'A' :
+                    (('a' <= C && C <= 'z')? C - 'a' + 26 :
+                    (('0' <= C && C <= '9')? C - '0' + 52 : ((C == '+')? 62 : ((C == '/')? 63 : -1))));
+                if(Digit < 0 || 0 < PadCount) {Valid = false; break;}
+                ++DigitCount;
+                Value = (Value << 6) | Digit;
+                Bits += 6;
+                if(8 <= Bits)
+                {
+                    Bits -= 8;
+                    ImageData.push_back((char) ((Value >> Bits) & 0xFF));
+                    Value &= (1U << Bits) - 1;
+                }
+            }
+            const sint32 Remainder = DigitCount % 4;
+            if(!Valid || Remainder == 1 || Value != 0 ||
+                (0 < PadCount && (Remainder == 0 || PadCount != 4 - Remainder)))
+                return;
+            if(ImageData.size() <= 0x7FFFFFFF)
             if(auto NewAsset = Asset::OpenForWrite(FileName, true))
             {
-                const BOSS::Context Json(ST_Json, SO_OnlyReference, JsonText);
-                String Base64 = Json("base64").GetText();
-                buffer ImageData = AddOn::Ssl::FromBASE64(Base64.Replace("\\/", "/"));
-                Asset::Write(NewAsset, (bytes) ImageData, Buffer::CountOf(ImageData));
+                Asset::Write(NewAsset, (bytes) ImageData.data(), (sint32) ImageData.size());
                 Asset::Close(NewAsset);
-                Buffer::Free(ImageData);
             }
         }
     }, "[FileName:'파일명'][JsonText:'{\"base64\":\"...\"}']", "JsonText속 base64항목을 디코딩해 파일로 저장");

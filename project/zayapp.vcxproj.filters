@@ -96,6 +96,12 @@
     <ClInclude Include="..\source\glue\glue_network.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_network_post.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_payment.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_rendering.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
@@ -183,6 +189,9 @@
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_network.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\glue_payment.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_rendering.cpp">

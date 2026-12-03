@@ -28,7 +28,6 @@ public:
     uint64 mFadeMsec {0};
     uint64 mLoadedMsec {0};
     Image mImage;
-    id_tasking mTasking {nullptr};
 };
 typedef Map<UrlImage> UrlImages;
 
@@ -159,6 +158,7 @@ public:
     CursorRole mNowCursor {CR_Arrow};
     DomJsons mDomJsons; // [filename]
     UrlImages mUrlImages; // [url]
+    std::shared_ptr<bool> mUrlImageLifetime; // 앱 전환/종료 시 이미지 응답을 무효화
     Image mLastGrabImage;
     DependencyTable mDependencyTable;
     Map<bool> mLoadedTableFiles; // Successfully parsed CSV asset paths

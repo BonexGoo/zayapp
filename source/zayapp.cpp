@@ -5,6 +5,7 @@
 #include <resource.hpp>
 #include <format/boss_bmp.hpp>
 #include <string>
+#include <memory>
 
 ZAY_DECLARE_VIEW_CLASS("ZayAppView", ZayAppData)
 
@@ -644,9 +645,7 @@ ZayAppData::~ZayAppData()
         delete mOscilloScope;
         mOscilloScope = nullptr;
     }
-    for(sint32 i = 0, iend = mUrlImages.Count(); i < iend; ++i)
-        if(auto CurUrlImage = mUrlImages.AccessByOrder(i))
-            Tasking::Release(CurUrlImage->mTasking, true);
+    mUrlImageLifetime.reset();
 }
 
 void ZayAppData::ForcedRemove(chars itemname, payload data)
@@ -1327,6 +1326,7 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         "dom",
         "file",
         "network",
+        "payment",
         "navigation_and_depth",
         "graph_and_log",
         "device_channel",
@@ -1643,8 +1643,7 @@ void ZayAppData::ClearSiteState()
     ZayWidgetDOM::RemoveVariables("vds.projcode");
     for(sint32 i=0;i<mSounds.Count();++i) if(auto H=mSounds.AccessByOrder(i)) if(*H) Platform::Sound::Close(*H);
     mSounds.Reset();
-    for(sint32 i=0;i<mUrlImages.Count();++i)
-        if(auto Image=mUrlImages.AccessByOrder(i)) if(Image->mTasking) Tasking::Release(Image->mTasking, true);
+    mUrlImageLifetime.reset();
     mUrlImages.Reset();
     for(auto M : {&mLotties,&mMovies,&mAPngs})
     {
@@ -1675,15 +1674,8 @@ bool ZayAppData::SetAppUrl(const String& url)
     String RequestedLiteral=RequestedUrl; RequestedLiteral.Replace("\\","\\\\"); RequestedLiteral.Replace("'","\\'");
     ZayWidgetDOM::SetComment("main_browser.url",RequestedUrl);
     ZayWidgetDOM::SetValue("main_browser.url.text", '\''+RequestedLiteral+'\'');
-    // 작업중인 이미지가 이전 사이트의 캐시에 기록을 마친 뒤 기준 URL을 변경한다.
-    for(sint32 i=0;i<mUrlImages.Count();++i)
-        if(auto Image=mUrlImages.AccessByOrder(i))
-            if(Image->mTasking)
-            {
-                Tasking::Release(Image->mTasking, true);
-                Image->mTasking=nullptr;
-                if(!Image->mImage.HasBitmap()) Image->mFileTitle.Empty();
-            }
+    // 이전 사이트에서 시작한 비동기 이미지 요청의 결과를 무효화한다.
+    mUrlImageLifetime.reset();
     const chars DeckJson=Asset::TrySetWebFilesUrl(RequestedUrl);
     if(!DeckJson)
     {
@@ -1890,12 +1882,22 @@ void ZayAppData::RenderWindowOutline(ZayPanel& panel)
 
 bool ZayAppData::RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url)
 {
+    const String Url = url? url : "";
+    if(Url.Left(7) != "http://" && Url.Left(8) != "https://")
+        return true;
+
     // 최초시 로딩처리
-    auto& CurUrlImage = mUrlImages(url);
+    auto& CurUrlImage = mUrlImages(Url);
     if(CurUrlImage.mFileTitle.Length() == 0)
     {
-        const String Url = url;
-        CurUrlImage.mFileTitle = String::Format("urlimage/%s", AddOn::Ssl::ToSHA256((bytes)(chars) Url, Url.Length(), false));
+        // FNV-1a 64bit: 암호화가 아닌 URL 이미지 캐시키로만 사용한다.
+        uint64 Hash = 14695981039346656037ULL;
+        for(sint32 i = 0, iend = Url.Length(); i < iend; ++i)
+        {
+            Hash ^= (uint08) Url[i];
+            Hash *= 1099511628211ULL;
+        }
+        CurUrlImage.mFileTitle = String::Format("urlimage/%08x%08x", (uint32) (Hash >> 32), (uint32) Hash);
         CurUrlImage.mFadeMsec = Math::Max(0, 1000 * fadesec);
         if(Asset::Exist(CurUrlImage.mFileTitle + ".png"))
             CurUrlImage.mImage.SetName(CurUrlImage.mFileTitle + ".png").Load();
@@ -1903,39 +1905,49 @@ bool ZayAppData::RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url)
             CurUrlImage.mImage.SetName(CurUrlImage.mFileTitle + ".jpg").Load();
         else if(Asset::Exist(CurUrlImage.mFileTitle + ".bmp"))
             CurUrlImage.mImage.SetName(CurUrlImage.mFileTitle + ".bmp").Load();
-        else CurUrlImage.mTasking = Tasking::Create(
-            [](buffer& self, Queue<buffer>& query, Queue<buffer>& answer, id_common common)->sint32
+        else
+        {
+            // SendRequest의 콜백은 UI스레드에서 처리된다. 앱 전환 시 이전 응답은 폐기한다.
+            struct ImageRequest
             {
-                const String Args = String::FromBuffer(self);
-                self = nullptr;
-                auto ColonPos = Args.Find(0, ":");
-                String FileName = Args.Left(ColonPos);
-                const String Url = Args.Offset(ColonPos + 1);
-                if(id_curl NewCurl = AddOn::Curl::Create())
+                String mUrl;
+                String mFileTitle;
+                std::weak_ptr<bool> mLifetime;
+                sint32 mHttpStatus {0};
+                sint32 mFileSize {0};
+            };
+            if(!mUrlImageLifetime)
+                mUrlImageLifetime = std::make_shared<bool>(true);
+            auto NewRequest = new ImageRequest {Url, CurUrlImage.mFileTitle, mUrlImageLifetime};
+            Platform::Utility::SendRequest(Url, [](payload data, chars text)->void
+            {
+                std::unique_ptr<ImageRequest> Request((ImageRequest*) data);
+                if(Request->mLifetime.expired())
+                    return;
+                const sint32 FileSize = Request->mFileSize;
+                const bytes FileData = (bytes) text;
+                String FileName = Request->mFileTitle;
+                if(FileData && 8 <= FileSize && FileData[0] == 0x89 && FileData[1] == 0x50 && FileData[2] == 0x4E && FileData[3] == 0x47)
+                    FileName += ".png";
+                else if(FileData && 3 <= FileSize && FileData[0] == 0xFF && FileData[1] == 0xD8 && FileData[2] == 0xFF)
+                    FileName += ".jpg";
+                else if(FileData && 2 <= FileSize && FileData[0] == 0x42 && FileData[1] == 0x4D)
+                    FileName += ".bmp";
+                else
                 {
-                    sint32 FileSize = 0;
-                    bytes FileData = AddOn::Curl::GetBytes(NewCurl, Url, &FileSize);
-                    if(FileData && 4 <= FileSize && FileData[0] == 0x89 && FileData[1] == 0x50 && FileData[2] == 0x4E && FileData[3] == 0x47)
-                        FileName += ".png";
-                    else if(FileData && 3 <= FileSize && FileData[0] == 0xFF && FileData[1] == 0xD8 && FileData[2] == 0xFF)
-                        FileName += ".jpg";
-                    else if(FileData && 2 <= FileSize && FileData[0] == 0x42 && FileData[1] == 0x4D)
-                        FileName += ".bmp";
-                    else
-                    {
-                        AddOn::Curl::Release(NewCurl);
-                        return -1;
-                    }
-                    if(auto NewAsset = Asset::OpenForWrite(FileName, true))
-                    {
-                        Asset::Write(NewAsset, FileData, FileSize);
-                        Asset::Close(NewAsset);
-                        Platform::BroadcastNotify("UrlImageLoaded", Url);
-                    }
-                    AddOn::Curl::Release(NewCurl);
+                    BOSS_TRACE("[URLIMAGE] Invalid response: HTTP=%d, bytes=%d", Request->mHttpStatus, FileSize);
+                    return;
                 }
-                return -1;
-            }, (CurUrlImage.mFileTitle + ':' + Url).ToBuffer());
+                if(auto NewAsset = Asset::OpenForWrite(FileName, true))
+                {
+                    const sint32 Written = Asset::Write(NewAsset, FileData, FileSize);
+                    Asset::Close(NewAsset);
+                    if(Written == FileSize)
+                        Platform::BroadcastNotify("UrlImageLoaded", Request->mUrl);
+                    else Asset::RemoveForWrite(FileName);
+                }
+            }, NewRequest, nullptr, nullptr, &NewRequest->mHttpStatus, &NewRequest->mFileSize);
+        }
     }
 
     // 랜더링
