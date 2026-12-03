@@ -31,3 +31,4 @@ wasm{
 } #else linux-g++
 } #else win32-g++
 } #else win32-msvc
+android: include(C:/Users/slace/AppData/Local/Android/Sdk/android_openssl/openssl.pri)

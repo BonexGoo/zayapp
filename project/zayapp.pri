@@ -130,10 +130,10 @@ ios{
 }
 
 android{
-    INSTALLS += ASSETS_FONT
-    INSTALLS += ASSETS_IMAGE
-    INSTALLS += ASSETS_SCRIPT
-    INSTALLS += ASSETS_WIDGET
-    INSTALLS += ASSETS_INDEX
+    QMAKE_LFLAGS += -Wl,-z,max-page-size=16384
+    QMAKE_LFLAGS += -Wl,-z,common-page-size=16384
+    ASSETS_ANDROID.files = $$PWD/../assets/*
+    ASSETS_ANDROID.path = /assets
+    INSTALLS += ASSETS_ANDROID
     ANDROID_PACKAGE_SOURCE_DIR = $$PWD/../common/android
 }
