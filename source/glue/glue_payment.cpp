@@ -320,7 +320,10 @@ namespace
 
     bool IsSupportedPlatform()
     {
-        #if BOSS_WINDOWS && !BOSS_WASM
+        // The registered DAOU adapter uses a loopback TCP agent, not Win32.
+        // Native runtimes may attempt that connection; browser raw TCP still
+        // requires a separate supported transport and must not be pretended.
+        #if !BOSS_WASM
             return true;
         #else
             return false;

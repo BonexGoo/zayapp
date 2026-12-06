@@ -72,6 +72,15 @@
     <ClInclude Include="..\source\glue\file_system_engine.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\file_media_bridge.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\file_media_engine.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_file_media.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_graph_and_log.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
@@ -108,7 +117,19 @@
     <ClInclude Include="..\source\glue\glue_runtime.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_serial_print_cp949.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_table.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_uv_apng.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\pointer_area_state.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\uv_apng_engine.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
     <ClInclude Include="..\source\glue\glue_vds.hpp">
@@ -170,6 +191,12 @@
     <ClCompile Include="..\source\glue\file_system_engine.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
+    <ClCompile Include="..\source\glue\file_media_engine.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\glue_file_media.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
     <ClCompile Include="..\source\glue\glue_graph_and_log.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
@@ -201,6 +228,12 @@
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_table.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\glue_uv_apng.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\uv_apng_engine.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_vds.cpp">

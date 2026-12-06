@@ -13,6 +13,164 @@ ZAY_DECLARE_GLUE_CLASS("device_channel", GlueDeviceChannel)
 
 namespace
 {
+    #if BOSS_WASM
+    // BEGIN BROWSER_SERIAL_PRINT_STATE
+    // Browser Web Serial belongs to the main JS context. Keep its handle on the
+    // UI thread and yield between write/drain/close phases instead of running the
+    // native Tasking worker in a pthread. The public Serial API cannot confirm
+    // physical output, so a write attempt still ends with status -2 (uncertain).
+    class BrowserSerialPrintJob
+    {
+    public:
+        enum Phase { Idle, Queued, Opening, Draining, Cooling };
+
+        bool Busy() const { return mPending || mTicking; }
+
+        void Start(const String& owner, const String& view, const ZayGlue::Host& host,
+            const String& port, sint32 baud, const std::string& wire)
+        {
+            mOwner = owner;
+            mView = view;
+            mHost = host;
+            mPort = port;
+            mBaud = baud;
+            mWire = wire;
+            mSent = false;
+            mPending = true;
+            mPhase = (Platform::Utility::CurrentTimeMsec() < mCoolUntil)? Cooling : Queued;
+        }
+
+        // Called only by a main-thread procedure. Returns false when no handle,
+        // pending job or close-settle timer needs that procedure any longer.
+        bool Tick(sint32& status)
+        {
+            if(mTicking) return true;
+            struct Guard { bool& flag; Guard(bool& f) : flag(f) { flag = true; }
+                ~Guard() { flag = false; } } GuardInstance(mTicking);
+            const uint64 Now = Platform::Utility::CurrentTimeMsec();
+
+            if(mPhase == Draining)
+            {
+                // An owner disappearing cannot recall bytes already submitted.
+                // Keep draining until the deadline, unless the device is lost.
+                if(mSerial && Platform::Serial::Connected(mSerial) && Now < mDeadline)
+                    return true;
+                status = -2;
+                mPending = false;
+                mWire.clear();
+                if(mSerial && Current(mHost, mView, mOwner) && Platform::Serial::Connected(mSerial))
+                {
+                    // Kitchen slip and receipt may share one port. Reuse the
+                    // open handle so asynchronous Close cannot race their Open.
+                    mPhase = Idle;
+                    mIdleUntil = Now + 5000;
+                }
+                else CloseHandle();
+                Platform::UpdateAllViews();
+                return true;
+            }
+
+            if(!mPending)
+            {
+                if(mSerial && (!Current(mCachedHost, mCachedView, mCachedOwner) ||
+                    !Platform::Serial::Connected(mSerial) || Now >= mIdleUntil))
+                    CloseHandle();
+                if(mPhase == Cooling && mCoolUntil <= Now) mPhase = Idle;
+                return mSerial || mPhase != Idle;
+            }
+
+            if(!Current(mHost, mView, mOwner)) return Fail(status);
+            if(Now < mCoolUntil) { mPhase = Cooling; return true; }
+
+            if(mSerial && (mCachedPort != mPort || mCachedBaud != mBaud ||
+                mCachedOwner != mOwner || !Platform::Serial::Connected(mSerial)))
+            {
+                CloseHandle();
+                return true;
+            }
+
+            if(!mSerial)
+            {
+                mPhase = Opening;
+                // The existing WASM Serial::Open yields while its browser open
+                // resolves. mTicking prevents nested procedure re-entry then.
+                const uint64 OpenStarted = Platform::Utility::CurrentTimeMsec();
+                mSerial = Platform::Serial::Open(mPort, mBaud);
+                mCachedPort = mPort;
+                mCachedBaud = mBaud;
+                mCachedOwner = mOwner;
+                mCachedView = mView;
+                mCachedHost = mHost;
+                if(!mSerial || !Platform::Serial::Connected(mSerial) ||
+                    !Current(mHost, mView, mOwner) ||
+                    Platform::Utility::CurrentTimeMsec() - OpenStarted > 5000)
+                    return Fail(status);
+            }
+
+            if(!Platform::Serial::WriteData(mSerial, (bytes) mWire.data(), (sint32) mWire.size()))
+                return Fail(status);
+            mDeadline = Platform::Utility::CurrentTimeMsec() + 1000 +
+                (uint64) ((mWire.size() * 10000ULL + mBaud - 1) / mBaud);
+            mSent = true;
+            mPhase = Draining;
+            Platform::Serial::WriteFlush(mSerial);
+            mWire.clear();
+            return true;
+        }
+
+    private:
+        static bool Current(const ZayGlue::Host& host, const String& view, const String& owner)
+        {
+            const chars Url = Asset::GetWebFilesUrl();
+            return host.IsAlive() && owner == view + '|' + String(Url? Url : "");
+        }
+
+        void CloseHandle()
+        {
+            const id_serial Serial = mSerial;
+            mSerial = nullptr;
+            mCachedPort.Empty();
+            mCachedBaud = 0;
+            mCachedOwner.Empty();
+            mCachedView.Empty();
+            // Boss2D detaches C++ immediately, then closes Web Serial streams
+            // asynchronously (including a one-second close wait). Allow two
+            // seconds before another open; any open failure stays not-sent.
+            mCoolUntil = Platform::Utility::CurrentTimeMsec() + 2000;
+            mPhase = Cooling;
+            if(Serial) Platform::Serial::Close(Serial);
+        }
+
+        bool Fail(sint32& status)
+        {
+            status = mSent? -2 : -1;
+            mPending = false;
+            mWire.clear();
+            if(mSerial) CloseHandle();
+            else mPhase = (Platform::Utility::CurrentTimeMsec() < mCoolUntil)? Cooling : Idle;
+            Platform::UpdateAllViews();
+            return mSerial || mPhase != Idle;
+        }
+
+        Phase mPhase = Idle;
+        bool mPending = false;
+        bool mSent = false;
+        bool mTicking = false;
+        id_serial mSerial = nullptr;
+        String mOwner, mView, mPort;
+        ZayGlue::Host mHost;
+        sint32 mBaud = 0;
+        std::string mWire;
+        String mCachedOwner, mCachedView, mCachedPort;
+        ZayGlue::Host mCachedHost;
+        sint32 mCachedBaud = 0;
+        uint64 mDeadline = 0;
+        uint64 mIdleUntil = 0;
+        uint64 mCoolUntil = 0;
+    };
+    // END BROWSER_SERIAL_PRINT_STATE
+    #endif
+
     // Generic COM ESC/POS output. UI owns the document, not the device layer.
     // One process-wide job serializes the two roles even if their port is identical.
     struct SerialPrintState
@@ -21,6 +179,10 @@ namespace
         sint32 ticket = 0;
         sint32 status = -4;
         String owner;
+        #if BOSS_WASM
+            BrowserSerialPrintJob browser;
+            sint32 browser_procedure = -1;
+        #endif
     };
 
     SerialPrintState& PrintState()
@@ -34,6 +196,18 @@ namespace
         const chars Url = Asset::GetWebFilesUrl();
         return viewname + '|' + String(Url? Url : "");
     }
+
+    #if BOSS_WASM
+    void PollBrowserSerialPrint(payload data)
+    {
+        (void) data;
+        auto& S = PrintState();
+        if(S.browser.Tick(S.status)) return;
+        const sint32 Procedure = S.browser_procedure;
+        S.browser_procedure = -1;
+        if(Procedure != -1) Platform::SubProcedure(Procedure);
+    }
+    #endif
 
     bool LocalPrintSite()
     {
@@ -449,10 +623,10 @@ bool GlueDeviceChannel::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
         CollectSerialPrint();
         auto& S = PrintState();
         if(S.task || !PrintHost.IsAlive()) return -4;
-        if(!LocalPrintSite()) return -1;
         #if BOSS_WASM
-            return -1;
+            if(S.browser.Busy()) return -4;
         #endif
+        if(!LocalPrintSite()) return -1;
         if(!ValidPrintBaud(baud) || !PrintPortExists(port) || title.Length() > 128) return -1;
         std::string Wire("\x1B\x40", 2);
         if(!AppendPrintLogo(Wire, logo))
@@ -470,9 +644,18 @@ bool GlueDeviceChannel::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
         Wire += std::string(42, '-') + "\n\n\n";
         Wire.append("\x1D\x56\x01", 3);
         if(1048576 < Wire.size()) return -1;
-        const String Args = port + '|' + String::FromInteger(baud) + '|' + String(HexPrint(Wire).c_str());
-        S.task = Tasking::Create(RunSerialPrint, Args.ToBuffer());
-        if(!S.task) return -1;
+        #if BOSS_WASM
+            if(S.browser_procedure == -1)
+            {
+                S.browser_procedure = Platform::AddProcedure(PE_100MSEC, PollBrowserSerialPrint);
+                if(S.browser_procedure == -1) return -1;
+            }
+            S.browser.Start(PrintOwner(PrintViewName), PrintViewName, PrintHost, port, baud, Wire);
+        #else
+            const String Args = port + '|' + String::FromInteger(baud) + '|' + String(HexPrint(Wire).c_str());
+            S.task = Tasking::Create(RunSerialPrint, Args.ToBuffer());
+            if(!S.task) return -1;
+        #endif
         S.owner = PrintOwner(PrintViewName);
         S.ticket = (S.ticket < 0x7FFFFFFE)? S.ticket + 1 : 1;
         S.status = 0;

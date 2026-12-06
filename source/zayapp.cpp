@@ -696,9 +696,11 @@ void ZayAppData::SetFullScreen()
             Platform::Utility::GetCursorPos(CursorPos);
             sint32 ScreenID = Platform::Utility::GetScreenID(CursorPos);
             rect128 FullScreenRect;
-            Platform::Utility::GetScreenRect(FullScreenRect, ScreenID, true);
+            //bx261206: 작업표시줄을 제외하지 않는 모니터 전체 영역으로 실제 전체화면 진입
+            Platform::Utility::GetScreenRect(FullScreenRect, ScreenID, false);
             Platform::SetWindowRect(FullScreenRect.l, FullScreenRect.t,
-                FullScreenRect.r - FullScreenRect.l, FullScreenRect.b - FullScreenRect.t + 1);
+                FullScreenRect.r - FullScreenRect.l + 1, FullScreenRect.b - FullScreenRect.t + 1);
+            Platform::Utility::SetFullScreen();
             Platform::SetWindowRaise();
         #endif
     }
@@ -712,6 +714,8 @@ void ZayAppData::SetNormalWindow()
         ZayWidgetDOM::SetValue("program.fullscreen", "0");
 
         #if !BOSS_NEED_FULLSCREEN
+            //bx261206: 운영체제 전체화면을 해제한 뒤 저장한 창 위치와 크기로 복귀
+            Platform::Utility::SetNormalWindow();
             Platform::SetWindowRect(mSavedNormalRect.l, mSavedNormalRect.t,
                 mSavedNormalRect.r - mSavedNormalRect.l, mSavedNormalRect.b - mSavedNormalRect.t);
             Platform::SetWindowRaise();
@@ -1009,6 +1013,16 @@ void ZayAppData::PrepareGlueHost()
         [this]()->std::shared_ptr<ZayGlueNativeState> { return mNativeState; });
     mGlueHost.Bind<void(uint64)>("view.update_until",
         [this](uint64 deadline)->void { if(mUpdateMsec < deadline) mUpdateMsec = deadline; });
+
+    //bx261206: 앱의 전체화면 요청을 호스트의 창 상태·복귀 위치와 연동
+    mGlueHost.Bind<void(sint32)>("window.fullscreen",
+        [this](sint32 mode)->void
+        {
+            const bool FullScreen = (mode < 0)? !IsFullScreen() : (mode != 0);
+            if(FullScreen) SetFullScreen();
+            else SetNormalWindow();
+            invalidate();
+        });
 
     mGlueHost.Bind<void(bool)>("render.hint_changed",
         [this](bool smooth)->void
@@ -1325,6 +1339,8 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         "media",
         "dom",
         "file",
+        "file_media",
+        "uv_apng",
         "network",
         "payment",
         "navigation_and_depth",

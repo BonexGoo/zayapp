@@ -10,6 +10,11 @@
 			"title" : "Wood",
 			"script" : "filescope.zay",
 			"dom" : "filescope"
+		},
+		{
+			"title" : "MToon",
+			"script" : "mtoon.zay",
+			"dom" : "mtoon"
 		}
 	],
 	"focus" : -1,

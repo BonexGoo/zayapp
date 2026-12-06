@@ -524,6 +524,121 @@
 			"index": 82,
 			"name": "getunicodetext",
 			"comment": "Unicode Escape 스트링을 UTF-8로 변환"
+		},
+		{
+			"index": 83,
+			"name": "file_media_capabilities",
+			"comment": "폴더·원본 이미지 기능 지원 조회"
+		},
+		{
+			"index": 84,
+			"name": "file_directory_open",
+			"comment": "폴더 직속 파일을 자연 정렬하여 세션 생성"
+		},
+		{
+			"index": 85,
+			"name": "file_directory_query",
+			"comment": "폴더 세션에서 파일 목록을 페이지 단위로 조회"
+		},
+		{
+			"index": 86,
+			"name": "file_directory_layout",
+			"comment": "이미지 헤더를 기반으로 페이지 그룹 조회"
+		},
+		{
+			"index": 87,
+			"name": "file_directory_find",
+			"comment": "파일명으로 폴더 세션의 인덱스 검색"
+		},
+		{
+			"index": 88,
+			"name": "file_directory_close",
+			"comment": "폴더 세션과 연결 이미지 슬롯 해제"
+		},
+		{
+			"index": 89,
+			"name": "file_image_load",
+			"comment": "폴더의 원본 이미지를 슬롯에 비동기 로딩"
+		},
+		{
+			"index": 90,
+			"name": "file_image_poll",
+			"comment": "이미지 로딩 상태 조회 및 UI 스레드 디코딩"
+		},
+		{
+			"index": 91,
+			"name": "file_image_load_path",
+			"comment": "지정한 로컬 경로의 원본 이미지를 로딩"
+		},
+		{
+			"index": 92,
+			"name": "file_image_release",
+			"comment": "이미지 슬롯과 임시 캐시 해제"
+		},
+		{
+			"index": 93,
+			"name": "uv_apng_prepare",
+			"comment": "RAW RGBA8 APNG 검증 및 최초 프레임 준비"
+		},
+		{
+			"index": 94,
+			"name": "uv_apng_status",
+			"comment": "UV APNG의 현재 상태와 캐시 정보 조회"
+		},
+		{
+			"index": 95,
+			"name": "uv_apng_release",
+			"comment": "UV APNG 캐시 및 렌더 결과 해제"
+		},
+		{
+			"index": 96,
+			"name": "pointer_area_reset",
+			"comment": "포인터 제스처 취소 및 캡처 초기화"
+		},
+		{
+			"index": 97,
+			"name": "vanconnect",
+			"comment": "VAN 에이전트 연결 확인"
+		},
+		{
+			"index": 98,
+			"name": "vanmakepacket",
+			"comment": "VAN 승인·취소 요청 전문 생성"
+		},
+		{
+			"index": 99,
+			"name": "vanrequest",
+			"comment": "준비된 VAN 전문을 비동기로 거래 요청"
+		},
+		{
+			"index": 100,
+			"name": "vanparsepacket",
+			"comment": "VAN 거래 응답 수집 및 DOM 전개"
+		},
+		{
+			"index": 101,
+			"name": "serialprintnextport",
+			"comment": "시리얼 프린터 포트 순환 선택"
+		},
+		{
+			"index": 102,
+			"name": "serialprintnextbaud",
+			"comment": "시리얼 프린터 통신속도 순환 선택"
+		},
+		{
+			"index": 103,
+			"name": "serialprint",
+			"comment": "ESC/POS 한글 문서를 비동기 인쇄"
+		},
+		{
+			"index": 104,
+			"name": "serialprintlist",
+			"comment": "DOM 텍스트 목록을 비동기 인쇄"
+		},
+		{
+			"index": 105,
+			"name": "serialprintstatus",
+			"comment": "시리얼 인쇄 요청 상태 조회"
 		}
 	],
 	"focused_glue": {
@@ -6855,6 +6970,1757 @@
 					},
 					"code": "name = getunicodetext('' @ 'd.demo.response.name')",
 					"width": 820
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "file_media_capabilities",
+			"comment": {
+				"ko": "폴더·원본 이미지 기능 지원 조회",
+				"en": "Query directory and full-image support",
+				"ja": "フォルダー・原画像機能の対応状況を取得"
+			},
+			"param": [
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "결과 DOM의 available, version, extensions, max_page, image_slots, max_file_bytes, max_image_pixels를 확인합니다. WASM은 로컬 파일 기능 미지원입니다.",
+				"en": "Inspect available, version, extensions, max_page, image_slots, max_file_bytes and max_image_pixels. Local file access is unavailable on WASM.",
+				"ja": "available、version、extensions、max_page、image_slots、max_file_bytes、max_image_pixelsを確認します。WASMはローカルファイル非対応です。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_media_capabilities('d.demo.media')",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "file_directory_open",
+			"comment": {
+				"ko": "폴더 직속 파일을 자연 정렬하여 세션 생성",
+				"en": "Open a directory session in natural filename order",
+				"ja": "フォルダー直下のファイルを自然順で列挙しセッションを作成"
+			},
+			"param": [
+				{
+					"name": "RootPath",
+					"comment": {
+						"ko": "조회할 로컬 폴더의 절대 경로",
+						"en": "Absolute path to a local directory",
+						"ja": "ローカルフォルダーの絶対パス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "D:/Comics/",
+						"en": "D:/Comics/",
+						"ja": "D:/Comics/"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Extensions",
+					"comment": {
+						"ko": "쉼표로 구분한 확장자 목록",
+						"en": "Comma-separated extension list",
+						"ja": "カンマ区切りの拡張子一覧"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "png,jpg,jpeg,bmp",
+						"en": "png,jpg,jpeg,bmp",
+						"ja": "png,jpg,jpeg,bmp"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 288,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "하위 폴더를 재귀 검사하지 않습니다. 결과의 session, root_path, title, path_key, total을 사용합니다. 위젯별 최대 4개 세션.",
+				"en": "Does not recurse. Use session, root_path, title, path_key and total in the result. Up to four sessions per widget.",
+				"ja": "再帰検索はしません。結果のsession、root_path、title、path_key、totalを使います。ウィジェットごとに最大4セッション。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_directory_open('D:/Comics/', 'png,jpg,jpeg,bmp', 'd.demo.dir')",
+					"width": 787
+				}
+			],
+			"param_height": 432
+		},
+		{
+			"name": "file_directory_query",
+			"comment": {
+				"ko": "폴더 세션에서 파일 목록을 페이지 단위로 조회",
+				"en": "Read a bounded directory page",
+				"ja": "フォルダーセッションのファイル一覧をページ単位で取得"
+			},
+			"param": [
+				{
+					"name": "Session",
+					"comment": {
+						"ko": "폴더 열기 결과의 session 식별자",
+						"en": "Session ID returned by directory open",
+						"ja": "フォルダーを開いた結果のsession ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "dir_1_1",
+						"en": "dir_1_1",
+						"ja": "dir_1_1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Offset",
+					"comment": {
+						"ko": "목록 시작 인덱스(0부터)",
+						"en": "Zero-based list offset",
+						"ja": "一覧の開始位置（0始まり）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "0",
+						"en": "0",
+						"ja": "0"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "Limit",
+					"comment": {
+						"ko": "조회할 최대 항목 수(1~200)",
+						"en": "Maximum items to read (1–200)",
+						"ja": "取得する最大件数（1～200）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "100",
+						"en": "100",
+						"ja": "100"
+					},
+					"offset": 288,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 432,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "offset은 0 이상, limit은 1~200으로 제한합니다. 결과 items 배열과 count, total을 확인합니다.",
+				"en": "Offset is clamped to zero or above and limit to 1–200. Read items, count and total.",
+				"ja": "offsetは0以上、limitは1～200に制限されます。items、count、totalを参照します。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_directory_query(d.demo.dir.session, 0, 100, 'd.demo.list')",
+					"width": 743
+				}
+			],
+			"param_height": 576
+		},
+		{
+			"name": "file_directory_layout",
+			"comment": {
+				"ko": "이미지 헤더를 기반으로 페이지 그룹 조회",
+				"en": "Query image page groups using image headers",
+				"ja": "画像ヘッダーに基づくページグループを取得"
+			},
+			"param": [
+				{
+					"name": "Session",
+					"comment": {
+						"ko": "폴더 열기 결과의 session 식별자",
+						"en": "Session ID returned by directory open",
+						"ja": "フォルダーを開いた結果のsession ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "dir_1_1",
+						"en": "dir_1_1",
+						"ja": "dir_1_1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Index",
+					"comment": {
+						"ko": "파일 목록의 0부터 시작하는 인덱스",
+						"en": "Zero-based file index",
+						"ja": "0始まりのファイル番号"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "0",
+						"en": "0",
+						"ja": "0"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "Capacity",
+					"comment": {
+						"ko": "한 그룹의 최대 페이지 수(1 또는 2)",
+						"en": "Maximum pages per group (1 or 2)",
+						"ja": "グループ内の最大ページ数（1または2）"
+					},
+					"optional": 0,
+					"enum": [
+						"1",
+						"2"
+					],
+					"hint": {
+						"ko": "2",
+						"en": "2",
+						"ja": "2"
+					},
+					"offset": 288,
+					"height": 196
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 484,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "픽셀 전체를 디코딩하지 않고 current/previous/next의 index, count, spread를 계산합니다. state를 확인하며 준비될 때까지 재조회합니다.",
+				"en": "Computes current/previous/next groups (index, count, spread) without decoding full pixels. Poll state until ready.",
+				"ja": "全画素をデコードせずcurrent/previous/nextのindex、count、spreadを計算します。stateを確認し準備まで再取得します。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_directory_layout(d.demo.dir.session, 0, 2, 'd.demo.layout')",
+					"width": 754
+				}
+			],
+			"param_height": 628
+		},
+		{
+			"name": "file_directory_find",
+			"comment": {
+				"ko": "파일명으로 폴더 세션의 인덱스 검색",
+				"en": "Find an exact filename in a directory session",
+				"ja": "ファイル名でフォルダーセッション内の位置を検索"
+			},
+			"param": [
+				{
+					"name": "Session",
+					"comment": {
+						"ko": "폴더 열기 결과의 session 식별자",
+						"en": "Session ID returned by directory open",
+						"ja": "フォルダーを開いた結果のsession ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "dir_1_1",
+						"en": "dir_1_1",
+						"ja": "dir_1_1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "ExactFilename",
+					"comment": {
+						"ko": "확장자를 포함한 정확한 파일 이름",
+						"en": "Exact filename including extension",
+						"ja": "拡張子を含む正確なファイル名"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "001.png",
+						"en": "001.png",
+						"ja": "001.png"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 288,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "결과 found=1이면 index를 사용합니다. 미발견은 found=0, index=-1입니다. 다시 검사한 폴더에서 이어보기 위치를 복원할 때 사용합니다.",
+				"en": "Use index when found=1; a miss yields found=0 and index=-1. Useful for restoring a page after reopening a directory.",
+				"ja": "found=1ならindexを使用します。未検出はfound=0、index=-1です。フォルダー再読込後の続きの復元に利用します。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_directory_find(d.demo.dir.session, '001.png', 'd.demo.found')",
+					"width": 776
+				}
+			],
+			"param_height": 432
+		},
+		{
+			"name": "file_directory_close",
+			"comment": {
+				"ko": "폴더 세션과 연결 이미지 슬롯 해제",
+				"en": "Release a directory session and its image slots",
+				"ja": "フォルダーセッションと関連画像スロットを解放"
+			},
+			"param": [
+				{
+					"name": "Session",
+					"comment": {
+						"ko": "폴더 열기 결과의 session 식별자",
+						"en": "Session ID returned by directory open",
+						"ja": "フォルダーを開いた結果のsession ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "dir_1_1",
+						"en": "dir_1_1",
+						"ja": "dir_1_1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 144,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "폴더를 교체하거나 앱에서 세션을 더 이상 쓰지 않을 때 호출합니다. 결과 DOM은 생략 가능합니다.",
+				"en": "Call when replacing a folder or disposing of the session. The result DOM is optional.",
+				"ja": "フォルダー変更時やセッションが不要になった時に呼びます。結果DOMは省略可能です。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_directory_close(d.demo.dir.session)",
+					"width": 640
+				}
+			],
+			"param_height": 288
+		},
+		{
+			"name": "file_image_load",
+			"comment": {
+				"ko": "폴더의 원본 이미지를 슬롯에 비동기 로딩",
+				"en": "Load an original directory image into a named slot",
+				"ja": "フォルダー内の原画像を指定スロットに非同期読込"
+			},
+			"param": [
+				{
+					"name": "Session",
+					"comment": {
+						"ko": "폴더 열기 결과의 session 식별자",
+						"en": "Session ID returned by directory open",
+						"ja": "フォルダーを開いた結果のsession ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "dir_1_1",
+						"en": "dir_1_1",
+						"ja": "dir_1_1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Index",
+					"comment": {
+						"ko": "파일 목록의 0부터 시작하는 인덱스",
+						"en": "Zero-based file index",
+						"ja": "0始まりのファイル番号"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "0",
+						"en": "0",
+						"ja": "0"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "Slot",
+					"comment": {
+						"ko": "위젯별 이미지 슬롯 이름(영문·숫자·_·-)",
+						"en": "Widget-scoped image slot name (letters, digits, _ or -)",
+						"ja": "ウィジェット内の画像スロット名（英数字・_・-）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "page_left",
+						"en": "page_left",
+						"ja": "page_left"
+					},
+					"offset": 288,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 432,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "최대 8개 슬롯. 결과 state=loading이면 file_image_poll을 호출합니다. 같은 세션/인덱스의 준비 이미지는 슬롯 간 공유합니다. 출력은 file_image 컴포넌트로 합니다.",
+				"en": "Up to eight slots. Poll file_image_poll while state is loading. Prepared images of the same session/index are shared between slots. Draw with the file_image component.",
+				"ja": "最大8スロット。state=loadingならfile_image_pollで確認します。同じセッション・番号の準備済み画像はスロット間で共有します。描画はfile_imageコンポーネントです。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_image_load(d.demo.dir.session, 0, 'page_left', 'd.demo.image')",
+					"width": 787
+				}
+			],
+			"param_height": 576
+		},
+		{
+			"name": "file_image_poll",
+			"comment": {
+				"ko": "이미지 로딩 상태 조회 및 UI 스레드 디코딩",
+				"en": "Poll image state and finish decoding on the UI thread",
+				"ja": "画像状態を取得しUIスレッドでデコードを完了"
+			},
+			"param": [
+				{
+					"name": "Slot",
+					"comment": {
+						"ko": "위젯별 이미지 슬롯 이름(영문·숫자·_·-)",
+						"en": "Widget-scoped image slot name (letters, digits, _ or -)",
+						"ja": "ウィジェット内の画像スロット名（英数字・_・-）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "page_left",
+						"en": "page_left",
+						"ja": "page_left"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 144,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "state=loading/ready/failed, width, height, error_code를 확인합니다. ready 이후 file_image(Slot, Fit, Zoom, PanX, PanY, Region) 컴포넌트로 표시합니다. Fit=contain/cover/width/original, Region=full/spread_left/spread_right.",
+				"en": "Read state=loading/ready/failed, width, height and error_code. When ready, draw with file_image(Slot, Fit, Zoom, PanX, PanY, Region). Fit=contain/cover/width/original; Region=full/spread_left/spread_right.",
+				"ja": "state=loading/ready/failed、width、height、error_codeを確認します。ready後はfile_image(Slot, Fit, Zoom, PanX, PanY, Region)で描画します。Fit=contain/cover/width/original、Region=full/spread_left/spread_right。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_image_poll('page_left', 'd.demo.image')",
+					"width": 640
+				}
+			],
+			"param_height": 288
+		},
+		{
+			"name": "file_image_load_path",
+			"comment": {
+				"ko": "지정한 로컬 경로의 원본 이미지를 로딩",
+				"en": "Load an original image from a known local path",
+				"ja": "指定ローカルパスの原画像を読み込む"
+			},
+			"param": [
+				{
+					"name": "FullPath",
+					"comment": {
+						"ko": "이미지 파일의 로컬 절대 경로",
+						"en": "Absolute local image path",
+						"ja": "画像ファイルのローカル絶対パス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "D:/Comics/001.png",
+						"en": "D:/Comics/001.png",
+						"ja": "D:/Comics/001.png"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Slot",
+					"comment": {
+						"ko": "위젯별 이미지 슬롯 이름(영문·숫자·_·-)",
+						"en": "Widget-scoped image slot name (letters, digits, _ or -)",
+						"ja": "ウィジェット内の画像スロット名（英数字・_・-）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "page_left",
+						"en": "page_left",
+						"ja": "page_left"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 288,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "폴더 세션 없이 단일 이미지 로딩을 요청합니다. file_image_poll에서 ready를 확인합니다. WASM 미지원.",
+				"en": "Requests a single image without a directory session. Poll until ready. Not supported on WASM.",
+				"ja": "フォルダーセッションなしで単一画像を要求します。pollでreadyを確認します。WASM非対応。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_image_load_path('D:/Comics/001.png', 'page_left', 'd.demo.image')",
+					"width": 820
+				}
+			],
+			"param_height": 432
+		},
+		{
+			"name": "file_image_release",
+			"comment": {
+				"ko": "이미지 슬롯과 임시 캐시 해제",
+				"en": "Release an image slot and temporary cache",
+				"ja": "画像スロットと一時キャッシュを解放"
+			},
+			"param": [
+				{
+					"name": "Slot",
+					"comment": {
+						"ko": "위젯별 이미지 슬롯 이름(영문·숫자·_·-)",
+						"en": "Widget-scoped image slot name (letters, digits, _ or -)",
+						"ja": "ウィジェット内の画像スロット名（英数字・_・-）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "page_left",
+						"en": "page_left",
+						"ja": "page_left"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 144,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "공유 슬롯은 마지막 참조가 해제될 때 이미지와 임시 파일이 정리됩니다.",
+				"en": "Shared image data and temporary files are removed when the last reference is released.",
+				"ja": "共有画像と一時ファイルは最後の参照が解放された時に破棄されます。"
+			},
+			"source": "glue/glue_file_media.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "file_image_release('page_left')",
+					"width": 640
+				}
+			],
+			"param_height": 288
+		},
+		{
+			"name": "uv_apng_prepare",
+			"comment": {
+				"ko": "RAW RGBA8 APNG 검증 및 최초 프레임 준비",
+				"en": "Validate raw RGBA8 APNG and prepare its first frame",
+				"ja": "RAW RGBA8 APNGを検証し最初のフレームを準備"
+			},
+			"param": [
+				{
+					"name": "Asset",
+					"comment": {
+						"ko": "APNG의 에셋 상대 경로",
+						"en": "Asset-relative APNG path",
+						"ja": "APNGのアセット相対パス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "apng/turn.apng",
+						"en": "apng/turn.apng",
+						"ja": "apng/turn.apng"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 144,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "UV 데이터가 색상 보정·알파 합성으로 변형되지 않도록 RAW 디코더를 사용합니다. 결과 ok/state/error_code를 확인합니다. 출력은 uv_apng 컴포넌트이며 일반 RGBA는 rgba_apng 컴포넌트를 사용합니다.",
+				"en": "Uses a raw decoder to preserve UV data. Check ok/state/error_code. Draw with the uv_apng component; use rgba_apng for ordinary RGBA.",
+				"ja": "UVデータを保持するRAWデコーダーを使用します。ok/state/error_codeを確認します。描画はuv_apng、通常RGBAはrgba_apngコンポーネントを使用します。"
+			},
+			"source": "glue/glue_uv_apng.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "uv_apng_prepare('apng/turn.apng', 'd.demo.uv')",
+					"width": 640
+				}
+			],
+			"param_height": 288
+		},
+		{
+			"name": "uv_apng_status",
+			"comment": {
+				"ko": "UV APNG의 현재 상태와 캐시 정보 조회",
+				"en": "Read UV APNG state and cache statistics",
+				"ja": "UV APNGの状態とキャッシュ情報を取得"
+			},
+			"param": [
+				{
+					"name": "ResultDom",
+					"comment": {
+						"ko": "결과를 기록할 d.로 시작하는 DOM 경로",
+						"en": "Result DOM path beginning with d.",
+						"ja": "結果を記録するd.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.result",
+						"en": "d.demo.result",
+						"ja": "d.demo.result"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "ok, state, asset, error_code, width, height, frames, duration, last_sec, frame, input_bytes, decoded_cache_bytes를 반환 DOM에 기록합니다. uv_apng 컴포넌트 인자: Asset, Seconds, SourceA, SourceB, Sampling, 선택 SourceAspect, SourceARegion, SourceBRegion.",
+				"en": "Writes ok, state, asset, error_code, width, height, frames, duration, last_sec, frame, input_bytes and decoded_cache_bytes. uv_apng component: Asset, Seconds, SourceA, SourceB, Sampling, optional SourceAspect, SourceARegion, SourceBRegion.",
+				"ja": "ok、state、asset、error_code、width、height、frames、duration、last_sec、frame、input_bytes、decoded_cache_bytesをDOMに記録。uv_apngの引数：Asset、Seconds、SourceA、SourceB、Sampling、任意のSourceAspect、SourceARegion、SourceBRegion。"
+			},
+			"source": "glue/glue_uv_apng.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "uv_apng_status('d.demo.uv')",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "uv_apng_release",
+			"comment": {
+				"ko": "UV APNG 캐시 및 렌더 결과 해제",
+				"en": "Release UV APNG cache and rendered output",
+				"ja": "UV APNGキャッシュと描画結果を解放"
+			},
+			"param": [
+				{
+					"name": "Asset",
+					"comment": {
+						"ko": "APNG의 에셋 상대 경로",
+						"en": "Asset-relative APNG path",
+						"ja": "APNGのアセット相対パス"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "apng/turn.apng",
+						"en": "apng/turn.apng",
+						"ja": "apng/turn.apng"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "Asset을 지정하면 해당 자원, 생략하면 현재 위젯의 전체 UV APNG 캐시를 해제합니다.",
+				"en": "Pass an asset to release it, or omit it to release this widget’s entire UV APNG cache.",
+				"ja": "Asset指定時は対象、未指定時は現在のウィジェットの全UV APNGキャッシュを解放します。"
+			},
+			"source": "glue/glue_uv_apng.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "uv_apng_release('apng/turn.apng')",
+					"width": 640
+				},
+				{
+					"title": {
+						"ko": "호출 예제 2",
+						"en": "Call example 2",
+						"ja": "呼び出し例 2"
+					},
+					"code": "uv_apng_release()",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "pointer_area_reset",
+			"comment": {
+				"ko": "포인터 제스처 취소 및 캡처 초기화",
+				"en": "Cancel pointer gestures and clear capture",
+				"ja": "ポインタージェスチャーを取消しキャプチャを解除"
+			},
+			"param": [
+				{
+					"name": "Dom",
+					"comment": {
+						"ko": "d.로 시작하는 DOM 경로",
+						"en": "DOM path beginning with d.",
+						"ja": "d.で始まるDOMパス"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.pointer",
+						"en": "d.demo.pointer",
+						"ja": "d.demo.pointer"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "Dom 생략 시 전체 포인터 상태를 취소합니다. pointer_area(Dom, Threshold=20) 컴포넌트는 state=pressed/dragging/released/canceled, click.x/y, drag.x/y, dragged, seq를 DOM에 기록합니다. 좌표는 뷰 픽셀입니다. 늦게 도착한 release는 무시합니다.",
+				"en": "Omitting Dom cancels all pointer states. pointer_area(Dom, Threshold=20) writes state=pressed/dragging/released/canceled, click.x/y, drag.x/y, dragged and seq. Coordinates are view pixels. Late releases are ignored.",
+				"ja": "Dom省略時は全ポインター状態を取り消します。pointer_area(Dom, Threshold=20)はstate=pressed/dragging/released/canceled、click.x/y、drag.x/y、dragged、seqをDOMに記録します。座標はビューのピクセルです。遅延releaseは無視します。"
+			},
+			"source": "glue/glue_uv_apng.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "pointer_area_reset('d.demo.pointer')",
+					"width": 640
+				},
+				{
+					"title": {
+						"ko": "호출 예제 2",
+						"en": "Call example 2",
+						"ja": "呼び出し例 2"
+					},
+					"code": "pointer_area_reset()",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "vanconnect",
+			"comment": {
+				"ko": "VAN 에이전트 연결 확인",
+				"en": "Check VAN agent connectivity",
+				"ja": "VANエージェントへの接続確認"
+			},
+			"param": [
+				{
+					"name": "Van",
+					"comment": {
+						"ko": "VAN 어댑터 이름. 현재 DAOWIN 지원",
+						"en": "VAN adapter name; currently DAOWIN",
+						"ja": "VANアダプター名。現在はDAOWINに対応"
+					},
+					"optional": 0,
+					"enum": [
+						"DAOWIN"
+					],
+					"hint": {
+						"ko": "DAOWIN",
+						"en": "DAOWIN",
+						"ja": "DAOWIN"
+					},
+					"offset": 0,
+					"height": 196
+				}
+			],
+			"notes": {
+				"ko": "Windows 네이티브 전용. 결제 전문은 보내지 않습니다. 반환값 1 정상, 0 실패, -1 미지원/잘못된 인자, -2 거래 진행 중.",
+				"en": "Windows native only. Sends no payment packet. Returns 1 connected, 0 failed, -1 unsupported/invalid, -2 busy.",
+				"ja": "Windowsネイティブ専用。決済電文は送信しません。戻り値1正常、0失敗、-1非対応／不正、-2取引中。"
+			},
+			"source": "glue/glue_payment.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "ok = vanconnect('DAOWIN')",
+					"width": 640
+				}
+			],
+			"param_height": 196
+		},
+		{
+			"name": "vanmakepacket",
+			"comment": {
+				"ko": "VAN 승인·취소 요청 전문 생성",
+				"en": "Prepare a VAN approval or cancellation packet",
+				"ja": "VAN承認・取消の要求電文を生成"
+			},
+			"param": [
+				{
+					"name": "Van",
+					"comment": {
+						"ko": "VAN 어댑터 이름. 현재 DAOWIN 지원",
+						"en": "VAN adapter name; currently DAOWIN",
+						"ja": "VANアダプター名。現在はDAOWINに対応"
+					},
+					"optional": 0,
+					"enum": [
+						"DAOWIN"
+					],
+					"hint": {
+						"ko": "DAOWIN",
+						"en": "DAOWIN",
+						"ja": "DAOWIN"
+					},
+					"offset": 0,
+					"height": 196
+				},
+				{
+					"name": "Operation",
+					"comment": {
+						"ko": "거래 종류",
+						"en": "Transaction operation",
+						"ja": "取引種別"
+					},
+					"optional": 0,
+					"enum": [
+						"card_approve",
+						"card_cancel",
+						"cash_approve",
+						"cash_cancel"
+					],
+					"hint": {
+						"ko": "card_approve",
+						"en": "card_approve",
+						"ja": "card_approve"
+					},
+					"offset": 196,
+					"height": 196
+				},
+				{
+					"name": "Terminal",
+					"comment": {
+						"ko": "8자리 숫자 단말기 ID",
+						"en": "Eight-digit terminal ID",
+						"ja": "8桁の端末ID"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "12345678",
+						"en": "12345678",
+						"ja": "12345678"
+					},
+					"offset": 392,
+					"height": 144
+				},
+				{
+					"name": "Amount",
+					"comment": {
+						"ko": "총 거래 금액(양의 정수, 원)",
+						"en": "Total transaction amount (positive integer KRW)",
+						"ja": "取引総額（正の整数、ウォン）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "1000",
+						"en": "1000",
+						"ja": "1000"
+					},
+					"offset": 536,
+					"height": 144
+				},
+				{
+					"name": "Vat",
+					"comment": {
+						"ko": "부가세 금액(원)",
+						"en": "VAT amount (KRW)",
+						"ja": "付加価値税額（ウォン）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "91",
+						"en": "91",
+						"ja": "91"
+					},
+					"offset": 680,
+					"height": 144
+				},
+				{
+					"name": "TaxFree",
+					"comment": {
+						"ko": "면세 금액(원)",
+						"en": "Tax-free amount (KRW)",
+						"ja": "免税額（ウォン）"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "0",
+						"en": "0",
+						"ja": "0"
+					},
+					"offset": 824,
+					"height": 144
+				},
+				{
+					"name": "Option",
+					"comment": {
+						"ko": "카드: 두 자리 숫자, 현금영수증: 1 또는 2",
+						"en": "Card: two digits; cash receipt: 1 or 2",
+						"ja": "カード：2桁数字、現金領収書：1または2"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "00",
+						"en": "00",
+						"ja": "00"
+					},
+					"offset": 968,
+					"height": 144
+				},
+				{
+					"name": "OriginalDate",
+					"comment": {
+						"ko": "취소할 원거래 승인일(YYYYMMDD)",
+						"en": "Original approval date for cancellation (YYYYMMDD)",
+						"ja": "取消対象の元取引承認日（YYYYMMDD）"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "20261202",
+						"en": "20261202",
+						"ja": "20261202"
+					},
+					"offset": 1112,
+					"height": 144
+				},
+				{
+					"name": "OriginalApproval",
+					"comment": {
+						"ko": "취소할 원거래 승인번호",
+						"en": "Original approval number for cancellation",
+						"ja": "取消対象の元取引承認番号"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "12345678",
+						"en": "12345678",
+						"ja": "12345678"
+					},
+					"offset": 1256,
+					"height": 144
+				},
+				{
+					"name": "Retry",
+					"comment": {
+						"ko": "미취소 확인 후 동일 로컬 카드취소 재시도 전용 값",
+						"en": "For an identical local card cancellation retry only after verifying it was not canceled",
+						"ja": "未取消を確認した同一ローカルカード取消の再試行専用"
+					},
+					"optional": 1,
+					"enum": [
+						"retry_verified"
+					],
+					"hint": {
+						"ko": "retry_verified",
+						"en": "retry_verified",
+						"ja": "retry_verified"
+					},
+					"offset": 1400,
+					"height": 196
+				}
+			],
+			"notes": {
+				"ko": "7/9/10인자 지원. 취소는 원승인일·승인번호 필수. 금액>0, 부가세+면세≤총액. 실패 시 빈 문자열. 전문 생성만으로 결제되지 않습니다. retry_verified는 미취소를 확인한 동일 로컬 카드취소에 한정되며 결과 미확인 거래를 임의 재시도하지 않습니다.",
+				"en": "Accepts 7, 9 or 10 arguments. Cancellation requires original date and approval number. Amount > 0; VAT + tax-free ≤ amount. Empty on failure. Preparation alone does not charge. retry_verified is restricted to identical local card cancellation after verifying it was not canceled; never retry unknown transactions blindly.",
+				"ja": "7・9・10引数に対応。取消には元承認日・番号が必須です。金額>0、VAT+免税≤総額。失敗時は空文字列。生成のみでは決済しません。retry_verifiedは未取消確認済みの同一ローカルカード取消に限定し、結果不明の取引を無条件に再試行しません。"
+			},
+			"source": "glue/glue_payment.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "packet = vanmakepacket('DAOWIN', 'card_approve', '12345678', 1000, 91, 0, '00')",
+					"width": 919
+				}
+			],
+			"param_height": 1596
+		},
+		{
+			"name": "vanrequest",
+			"comment": {
+				"ko": "준비된 VAN 전문을 비동기로 거래 요청",
+				"en": "Submit a prepared VAN packet asynchronously",
+				"ja": "準備済みVAN電文を非同期で要求"
+			},
+			"param": [
+				{
+					"name": "Van",
+					"comment": {
+						"ko": "VAN 어댑터 이름. 현재 DAOWIN 지원",
+						"en": "VAN adapter name; currently DAOWIN",
+						"ja": "VANアダプター名。現在はDAOWINに対応"
+					},
+					"optional": 0,
+					"enum": [
+						"DAOWIN"
+					],
+					"hint": {
+						"ko": "DAOWIN",
+						"en": "DAOWIN",
+						"ja": "DAOWIN"
+					},
+					"offset": 0,
+					"height": 196
+				},
+				{
+					"name": "Dom",
+					"comment": {
+						"ko": "d.로 시작하는 DOM 경로",
+						"en": "DOM path beginning with d.",
+						"ja": "d.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.pointer",
+						"en": "d.demo.pointer",
+						"ja": "d.demo.pointer"
+					},
+					"offset": 196,
+					"height": 144
+				},
+				{
+					"name": "Packet",
+					"comment": {
+						"ko": "vanmakepacket으로 준비한 동일 거래 전문",
+						"en": "Matching transaction packet prepared by vanmakepacket",
+						"ja": "vanmakepacketで準備した同一取引電文"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "packet",
+						"en": "packet",
+						"ja": "packet"
+					},
+					"offset": 340,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "실제 거래를 요청합니다. 양수 ticket 또는 0(미요청)을 반환합니다. 준비 전문과 앱 소유권을 검증하고 중복·미확인 거래를 차단합니다. 로컬 사이트는 추가 확인창 없이 실행하고 원격 사이트는 네이티브 확인을 거칩니다. 예제는 실행되지 않습니다.",
+				"en": "Submits a real transaction. Returns a positive ticket or 0 (not requested). Validates the prepared packet and owner; blocks duplicates and unresolved transactions. Local sites skip the extra confirmation; remote sites require native confirmation. Examples are display-only.",
+				"ja": "実取引を要求します。正のticketまたは0（未要求）を返します。準備電文と所有者を検証し、重複・未確認取引を阻止します。ローカルサイトは追加確認なし、リモートサイトはネイティブ確認を行います。例は実行しません。"
+			},
+			"source": "glue/glue_payment.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "ticket = vanrequest('DAOWIN', 'd.demo.payment', packet)",
+					"width": 655
+				}
+			],
+			"param_height": 484
+		},
+		{
+			"name": "vanparsepacket",
+			"comment": {
+				"ko": "VAN 거래 응답 수집 및 DOM 전개",
+				"en": "Collect VAN transaction response into DOM",
+				"ja": "VAN取引応答を収集しDOMに展開"
+			},
+			"param": [
+				{
+					"name": "Van",
+					"comment": {
+						"ko": "VAN 어댑터 이름. 현재 DAOWIN 지원",
+						"en": "VAN adapter name; currently DAOWIN",
+						"ja": "VANアダプター名。現在はDAOWINに対応"
+					},
+					"optional": 0,
+					"enum": [
+						"DAOWIN"
+					],
+					"hint": {
+						"ko": "DAOWIN",
+						"en": "DAOWIN",
+						"ja": "DAOWIN"
+					},
+					"offset": 0,
+					"height": 196
+				},
+				{
+					"name": "Ticket",
+					"comment": {
+						"ko": "요청 함수가 반환한 거래/인쇄 티켓",
+						"en": "Transaction or print ticket returned by the request",
+						"ja": "要求関数が返した取引／印刷チケット"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "ticket",
+						"en": "ticket",
+						"ja": "ticket"
+					},
+					"offset": 196,
+					"height": 144
+				},
+				{
+					"name": "Dom",
+					"comment": {
+						"ko": "d.로 시작하는 DOM 경로",
+						"en": "DOM path beginning with d.",
+						"ja": "d.で始まるDOMパス"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.pointer",
+						"en": "d.demo.pointer",
+						"ja": "d.demo.pointer"
+					},
+					"offset": 340,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "100~250ms 간격의 Gate에서 조회합니다. 반환 0 대기, 1 승인, -1 미송신, -2 결과 미확인, -3 VAN 오류, -4 티켓/소유권 불일치. DOM의 ticket/status/error/response_code/agent_code/approval_date/approval_number/unique_no/amount 등을 확인합니다. 원본 카드정보는 노출하지 않습니다.",
+				"en": "Poll from a Gate every 100–250 ms. Returns 0 pending, 1 approved, -1 not sent, -2 unknown, -3 VAN error, -4 invalid ticket/owner. Inspect ticket/status/error/response_code/agent_code/approval_date/approval_number/unique_no/amount in DOM. Raw card data is not exposed.",
+				"ja": "100～250ms間隔のGateで取得します。0待機、1承認、-1未送信、-2結果不明、-3 VANエラー、-4チケット／所有者不一致。DOMのticket/status/error/response_code/agent_code/approval_date/approval_number/unique_no/amountなどを確認。生カード情報は公開しません。"
+			},
+			"source": "glue/glue_payment.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "status = vanparsepacket('DAOWIN', ticket, 'd.demo.payment')",
+					"width": 699
+				}
+			],
+			"param_height": 484
+		},
+		{
+			"name": "serialprintnextport",
+			"comment": {
+				"ko": "시리얼 프린터 포트 순환 선택",
+				"en": "Cycle through serial printer ports",
+				"ja": "シリアルプリンターポートを順番に選択"
+			},
+			"param": [
+				{
+					"name": "Current",
+					"comment": {
+						"ko": "현재 선택된 포트 또는 OFF",
+						"en": "Current port or OFF",
+						"ja": "現在のポートまたはOFF"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "OFF",
+						"en": "OFF",
+						"ja": "OFF"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "OFF와 검색된 포트를 순환합니다. localhost/127.0.0.1 앱사이트에서만 장치 조회를 허용합니다. 지원되지 않으면 OFF를 반환합니다.",
+				"en": "Cycles OFF and detected ports. Device discovery is allowed only for localhost/127.0.0.1 app sites. Returns OFF when unavailable.",
+				"ja": "OFFと検出ポートを順に切り替えます。localhost/127.0.0.1のアプリサイトのみ機器検索を許可します。利用不可時はOFFを返します。"
+			},
+			"source": "glue/glue_device_channel.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "port = serialprintnextport('OFF')",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "serialprintnextbaud",
+			"comment": {
+				"ko": "시리얼 프린터 통신속도 순환 선택",
+				"en": "Cycle serial printer baud rates",
+				"ja": "シリアルプリンターの通信速度を順番に選択"
+			},
+			"param": [
+				{
+					"name": "Current",
+					"comment": {
+						"ko": "현재 선택된 통신속도",
+						"en": "Current baud rate",
+						"ja": "現在の通信速度"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "9600",
+						"en": "9600",
+						"ja": "9600"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400 순환. 잘못된 현재 값은 9600 반환.",
+				"en": "Cycles 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 and 230400. Invalid input returns 9600.",
+				"ja": "1200、2400、4800、9600、19200、38400、57600、115200、230400を順に選択。不正値は9600を返します。"
+			},
+			"source": "glue/glue_device_channel.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "baud = serialprintnextbaud(9600)",
+					"width": 640
+				}
+			],
+			"param_height": 144
+		},
+		{
+			"name": "serialprint",
+			"comment": {
+				"ko": "ESC/POS 한글 문서를 비동기 인쇄",
+				"en": "Send a Korean ESC/POS document asynchronously",
+				"ja": "韓国語ESC/POS文書を非同期印刷"
+			},
+			"param": [
+				{
+					"name": "Port",
+					"comment": {
+						"ko": "실제 시리얼 프린터 포트 이름",
+						"en": "Detected serial printer port name",
+						"ja": "検出されたシリアルプリンターポート名"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "COM1",
+						"en": "COM1",
+						"ja": "COM1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Baud",
+					"comment": {
+						"ko": "프린터와 일치하는 시리얼 통신속도",
+						"en": "Serial baud rate matching the printer",
+						"ja": "プリンターと一致する通信速度"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "9600",
+						"en": "9600",
+						"ja": "9600"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "LogoAsset",
+					"comment": {
+						"ko": "로고 이미지 에셋 경로 또는 OFF",
+						"en": "Logo image asset path or OFF",
+						"ja": "ロゴ画像のアセットパスまたはOFF"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "OFF",
+						"en": "OFF",
+						"ja": "OFF"
+					},
+					"offset": 288,
+					"height": 144
+				},
+				{
+					"name": "Title",
+					"comment": {
+						"ko": "인쇄 문서의 제목",
+						"en": "Printed document title",
+						"ja": "印刷文書のタイトル"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "Receipt",
+						"en": "Receipt",
+						"ja": "Receipt"
+					},
+					"offset": 432,
+					"height": 144
+				},
+				{
+					"name": "Line",
+					"comment": {
+						"ko": "인쇄할 일반 텍스트 한 줄. 반복 가능",
+						"en": "One plain-text line; repeatable",
+						"ja": "印刷する通常のテキスト1行。繰り返し可"
+					},
+					"optional": 1,
+					"enum": [],
+					"hint": {
+						"ko": "Text",
+						"en": "Text",
+						"ja": "Text"
+					},
+					"offset": 576,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "4~64인자. 제목 뒤 텍스트 행을 반복 전달합니다. 로컬 앱사이트만 지원하며 WASM 미지원. 양수 ticket, -1 미송신/잘못된 설정, -4 작업 중 등을 반환합니다. 인쇄 결과는 serialprintstatus로 확인합니다.",
+				"en": "Accepts 4–64 arguments; repeat text lines after Title. Local app sites only; not WASM. Returns a positive ticket, -1 not sent/invalid settings, or -4 busy/closed. Poll serialprintstatus.",
+				"ja": "4～64引数。Titleの後にテキスト行を繰り返します。ローカルアプリサイト専用、WASM非対応。正のticket、-1未送信／不正設定、-4処理中／終了などを返します。serialprintstatusで確認します。"
+			},
+			"source": "glue/glue_device_channel.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "ticket = serialprint('COM1', 9600, 'OFF', 'Receipt', 'Sample item')",
+					"width": 787
+				}
+			],
+			"param_height": 720
+		},
+		{
+			"name": "serialprintlist",
+			"comment": {
+				"ko": "DOM 텍스트 목록을 비동기 인쇄",
+				"en": "Print a DOM text-line list asynchronously",
+				"ja": "DOMのテキスト行一覧を非同期印刷"
+			},
+			"param": [
+				{
+					"name": "Port",
+					"comment": {
+						"ko": "실제 시리얼 프린터 포트 이름",
+						"en": "Detected serial printer port name",
+						"ja": "検出されたシリアルプリンターポート名"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "COM1",
+						"en": "COM1",
+						"ja": "COM1"
+					},
+					"offset": 0,
+					"height": 144
+				},
+				{
+					"name": "Baud",
+					"comment": {
+						"ko": "프린터와 일치하는 시리얼 통신속도",
+						"en": "Serial baud rate matching the printer",
+						"ja": "プリンターと一致する通信速度"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "9600",
+						"en": "9600",
+						"ja": "9600"
+					},
+					"offset": 144,
+					"height": 144
+				},
+				{
+					"name": "LogoAsset",
+					"comment": {
+						"ko": "로고 이미지 에셋 경로 또는 OFF",
+						"en": "Logo image asset path or OFF",
+						"ja": "ロゴ画像のアセットパスまたはOFF"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "OFF",
+						"en": "OFF",
+						"ja": "OFF"
+					},
+					"offset": 288,
+					"height": 144
+				},
+				{
+					"name": "Title",
+					"comment": {
+						"ko": "인쇄 문서의 제목",
+						"en": "Printed document title",
+						"ja": "印刷文書のタイトル"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "Receipt",
+						"en": "Receipt",
+						"ja": "Receipt"
+					},
+					"offset": 432,
+					"height": 144
+				},
+				{
+					"name": "TextDOM",
+					"comment": {
+						"ko": "현재 위젯 소속의 d. DOM 경로. count와 line0…lineN을 포함",
+						"en": "DOM under the current widget, containing count and line0…lineN",
+						"ja": "現在のウィジェット配下のd. DOM。countとline0…lineNを含む"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "d.demo.printdoc",
+						"en": "d.demo.printdoc",
+						"ja": "d.demo.printdoc"
+					},
+					"offset": 576,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "TextDOM은 현재 위젯의 d.<위젯명>.* 경로이며 count와 line0부터 line(count-1)까지 준비합니다. 일반 텍스트만 전달합니다. 로컬 앱사이트 전용, WASM 미지원. serialprint와 동일한 작업·티켓을 사용합니다.",
+				"en": "TextDOM must belong to the current widget and contain count and line0 through line(count-1). Plain text only. Local app sites only; not WASM. Shares the worker and ticket lifecycle with serialprint.",
+				"ja": "TextDOMは現在のウィジェット配下でcountとline0～line(count-1)を用意します。通常テキストのみ。ローカルアプリサイト専用、WASM非対応。serialprintと作業・ticketを共有します。"
+			},
+			"source": "glue/glue_device_channel.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "ticket = serialprintlist('COM1', 9600, 'OFF', 'Receipt', 'd.demo.printdoc')",
+					"width": 875
+				}
+			],
+			"param_height": 720
+		},
+		{
+			"name": "serialprintstatus",
+			"comment": {
+				"ko": "시리얼 인쇄 요청 상태 조회",
+				"en": "Poll serial print request status",
+				"ja": "シリアル印刷要求の状態を取得"
+			},
+			"param": [
+				{
+					"name": "Ticket",
+					"comment": {
+						"ko": "요청 함수가 반환한 거래/인쇄 티켓",
+						"en": "Transaction or print ticket returned by the request",
+						"ja": "要求関数が返した取引／印刷チケット"
+					},
+					"optional": 0,
+					"enum": [],
+					"hint": {
+						"ko": "ticket",
+						"en": "ticket",
+						"ja": "ticket"
+					},
+					"offset": 0,
+					"height": 144
+				}
+			],
+			"notes": {
+				"ko": "반환값 0 진행, 1 송신 완료, -1 미송신, -2 송신 결과 불명, -4 티켓/소유권 오류. 1은 실제 종이 출력 성공을 보장하지 않습니다. 결과 불명은 확인 없이 재인쇄하지 않습니다.",
+				"en": "Returns 0 pending, 1 sent, -1 not sent, -2 send result unknown, -4 invalid ticket/owner. 1 does not guarantee physical printing. Verify unknown results before retrying.",
+				"ja": "0処理中、1送信完了、-1未送信、-2送信結果不明、-4チケット／所有者エラー。1は紙への印刷成功を保証しません。不明時は確認後に再印刷します。"
+			},
+			"source": "glue/glue_device_channel.cpp",
+			"examples": [
+				{
+					"title": {
+						"ko": "호출 예제 1",
+						"en": "Call example 1",
+						"ja": "呼び出し例 1"
+					},
+					"code": "status = serialprintstatus(ticket)",
+					"width": 640
 				}
 			],
 			"param_height": 144
