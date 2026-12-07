@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-rem Place this BAT in docs. Only files inside immediate subfolders are indexed.
+rem Index files under this BAT folder, excluding dot folders and nested index roots.
 rem Usage: rebuild_zayapp_index.bat [--no-pause]
 set "ZAYAPP_INDEX_SELF=%~f0"
 set "ZAYAPP_INDEX_ROOT=%~dp0"
@@ -40,11 +40,23 @@ try {
     $byPath = [Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
     $folderCount = 0
     $skippedLinks = 0
+    $skippedDotFolders = 0
+    $skippedIndexRoots = 0
+    $indexBuilderName = 'rebuild_zayapp_index.bat'
 
     # Select folders dynamically. Files directly beside this BAT are excluded.
     foreach ($folder in $rootInfo.GetDirectories()) {
         if (($folder.Attributes -band $reparsePoint) -ne 0) {
             $skippedLinks++
+            continue
+        }
+        # Skip dot-prefixed folders and independent index roots entirely.
+        if ($folder.Name.StartsWith('.', [StringComparison]::Ordinal)) {
+            $skippedDotFolders++
+            continue
+        }
+        if ([IO.File]::Exists([IO.Path]::Combine($folder.FullName, $indexBuilderName))) {
+            $skippedIndexRoots++
             continue
         }
         $pending.Push($folder)
@@ -66,6 +78,15 @@ try {
                 continue
             }
             if ($item -is [IO.DirectoryInfo]) {
+                # Apply the same exclusions at every directory depth.
+                if ($item.Name.StartsWith('.', [StringComparison]::Ordinal)) {
+                    $skippedDotFolders++
+                    continue
+                }
+                if ([IO.File]::Exists([IO.Path]::Combine($item.FullName, $indexBuilderName))) {
+                    $skippedIndexRoots++
+                    continue
+                }
                 $pending.Push($item)
                 continue
             }
@@ -113,6 +134,12 @@ try {
     [Console]::WriteLine(('Written: ' + $targetPath))
     if ($skippedLinks -gt 0) {
         [Console]::WriteLine(('Skipped {0} symbolic link / junction item(s).' -f $skippedLinks))
+    }
+    if ($skippedDotFolders -gt 0) {
+        [Console]::WriteLine(('Skipped {0} dot-prefixed folder(s).' -f $skippedDotFolders))
+    }
+    if ($skippedIndexRoots -gt 0) {
+        [Console]::WriteLine(('Skipped {0} independent index root(s).' -f $skippedIndexRoots))
     }
 }
 catch {
