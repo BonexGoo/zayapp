@@ -69,6 +69,9 @@
     <ClInclude Include="..\source\glue\glue_file.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_json_export.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\file_system_engine.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
@@ -93,6 +96,24 @@
     <ClInclude Include="..\source\glue\glue_instrumentation.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_local.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_files_local.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_appsite.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_preview.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_text.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_agent.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_media.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
@@ -106,6 +127,15 @@
       <Filter>source\glue</Filter>
     </ClInclude>
     <ClInclude Include="..\source\glue\glue_network_post.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_nodeclient.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_node_snapshot.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_node_refresh.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
     <ClInclude Include="..\source\glue\glue_payment.hpp">
@@ -209,6 +239,9 @@
     <ClCompile Include="..\source\glue\glue_instrumentation.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
+    <ClCompile Include="..\source\glue\glue_local.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
     <ClCompile Include="..\source\glue\glue_media.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
@@ -216,6 +249,9 @@
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_network.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\glue_nodeclient.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_payment.cpp">

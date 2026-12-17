@@ -1,13 +1,8 @@
 #pragma once
-// Generic asynchronous form POST GLUE. Native transport uses Boss2D Platform;
-// the WASM path uses browser fetch with the same credential/redirect isolation.
+// Generic asynchronous form POST GLUE. Transport is owned by Boss2D Platform.
 #include <platform/boss_platform.hpp>
 #include <memory>
-#if BOSS_WASM
-    #include <emscripten.h>
-    #include <cstdlib>
-    #include <map>
-#endif
+#include <string>
 
 namespace ZayPostDetail
 {
@@ -79,6 +74,46 @@ namespace ZayPostDetail
             SetText(prefix.Left(prefix.Length()-1), value);
         else
             ZayWidgetDOM::SetValue(prefix + "count", "0");
+    }
+
+    // bx261217: a top-level opaque ID map is opt-in twice: "name,__idmap_name".
+    // Do not open the normal recursive field allowlist to arbitrary property names.
+    // Each accepted key is decimal and each value is a single quoted token.
+    inline bool PublishIdMaps(const Context& root, const Strings& fields, const String& prefix)
+    {
+        bool privateReply = false;
+        for(sint32 i = 0; i < fields.Count(); ++i)
+        {
+            const String& selector = fields[i];
+            if(selector.Left(8) != "__idmap_" || selector.Length() <= 8) continue;
+            const String name = selector.Offset(8);
+            if(!Allowed(fields, name)) continue;
+            const auto& values = root((chars) name);
+            const sint32 count = values.LengthOfNamable();
+            if(!count) continue;
+            privateReply = true;
+            for(sint32 j = 0; j < count; ++j)
+            {
+                chararray key;
+                const auto& item = values(j, &key);
+                const String id(&key[0]);
+                if(id.Length() == 0 || id.Length() > 20 || !item.GetText() ||
+                    item.LengthOfNamable() || item.LengthOfIndexable()) continue;
+                bool valid = true;
+                for(sint32 k = 0; k < id.Length(); ++k)
+                    if(id[k] < '0' || '9' < id[k]) { valid = false; break; }
+                const String token(item.GetText());
+                if(!valid || !token.Length() || token.Length() > 512) continue;
+                for(sint32 k = 0; k < token.Length(); ++k)
+                {
+                    const char c = token[k];
+                    if(!Letter(c) && (c < '0' || '9' < c) && c != '.' && c != '-')
+                    { valid = false; break; }
+                }
+                if(valid) ZayWidgetDOM::SetValue(prefix + name + '.' + id, '\'' + token + '\'');
+            }
+        }
+        return privateReply;
     }
 
     inline void Store(const String& prefix, sint32 ticket, sint32 status, sint32 http, chars error = "")
@@ -168,239 +203,100 @@ namespace ZayPostDetail
         }
         Store(data->prefix, data->ticket, 1, data->http);
         Publish(json, data->fields, data->prefix + "data.");
+        PublishIdMaps(json, data->fields, data->prefix + "data.");
         BOSS_TRACE("[POST.GLUE] DOM published ticket=%d status=1 HTTP=%d callback=%s",
             data->ticket, data->http, data->callback.Length()? "yes" : "no");
         Notify(*data);
     }
 
-    #if BOSS_WASM
-        // The existing network module includes this header once. All GLUE calls
-        // and completions follow Host's UI-thread lifetime contract. fetch also
-        // runs in a Web Worker if that is where the WASM UI runtime lives; no
-        // main-thread proxy, Asyncify or -sFETCH link option is required.
-        // Keep this helper self-contained under Emscripten dead-code removal:
-        // EM_JS does not infer its UTF8 helper or native allocation dependencies.
-        EM_JS_DEPS(zay_post_utf8, "$UTF8ToString");
+    // General text-only POST: preserve the wire body separately from parsed fields.
+    inline String TextLiteral(String value)
+    {
+        value.Replace("\\", "\\\\"); value.Replace("'", "\\'");
+        value.Replace("\r", "\\r"); value.Replace("\n", "\\n"); value.Replace("\t", "\\t");
+        return '\'' + value + '\'';
+    }
 
-        extern "C" EMSCRIPTEN_KEEPALIVE void* ZayPostWasmAllocate(sint32 size)
+    inline String EncodeBase64(bytes data, sint32 size)
+    {
+        static const char Alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Use a contiguous buffer, avoiding repeated reallocations for large responses.
+        std::string output;
+        output.reserve(((size + 2) / 3) * 4);
+        for(sint32 i = 0; i < size; i += 3)
         {
-            return (0 < size)? std::malloc(static_cast<std::size_t>(size)) : nullptr;
+            const uint32 a = data[i];
+            const uint32 b = i + 1 < size? data[i + 1] : 0;
+            const uint32 c = i + 2 < size? data[i + 2] : 0;
+            const uint32 v = (a << 16) | (b << 8) | c;
+            output += Alphabet[(v >> 18) & 63];
+            output += Alphabet[(v >> 12) & 63];
+            output += i + 1 < size? Alphabet[(v >> 6) & 63] : '=';
+            output += i + 2 < size? Alphabet[v & 63] : '=';
         }
+        return String(output.c_str(), (sint32) output.size());
+    }
 
-        extern "C" EMSCRIPTEN_KEEPALIVE void ZayPostWasmRelease(void* memory)
-        {
-            std::free(memory);
-        }
+    struct BodyPayload
+    {
+        Payload request;
+        uint64 started = 0;
+        sint32 size = 0;
+        sint32 limit = 0;
+    };
 
-        inline std::map<sint32, std::unique_ptr<Payload>>& WasmRequests()
+    inline void BodyReceived(payload raw, chars text)
+    {
+        std::unique_ptr<BodyPayload> data((BodyPayload*) raw);
+        auto& req = data->request;
+        if(!IsCurrent(req)) return;
+        const bool ok = text && 200 <= req.http && req.http < 300 && 0 <= data->size && data->size <= data->limit;
+        Store(req.prefix, req.ticket, ok? 1 : -1, req.http,
+            ok? "" : (data->size > data->limit? "RESPONSE_LIMIT" : "REQUEST_FAILED"));
+        const uint64 now = Platform::Utility::CurrentTimeMsec();
+        ZayWidgetDOM::SetValue(req.prefix + "latency_ms", String::FromInteger((sint64)(now >= data->started? now - data->started : 0)));
+        ZayWidgetDOM::SetValue(req.prefix + "bytes", String::FromInteger(data->size));
+        ZayWidgetDOM::SetValue(req.prefix + "schema", "0");
+        ZayWidgetDOM::SetValue(req.prefix + "body", "''");
+        ZayWidgetDOM::SetValue(req.prefix + "body_b64", "''");
+        if(text && 0 <= data->size && data->size <= data->limit)
         {
-            static std::map<sint32, std::unique_ptr<Payload>> requests;
-            return requests;
-        }
-
-        extern "C" EMSCRIPTEN_KEEPALIVE void ZayPostWasmComplete(
-            sint32 id, sint32 http, const char* text, sint32 error)
-        {
-            auto& requests = WasmRequests();
-            const auto found = requests.find(id);
-            if(found == requests.end()) return;
-            auto data = std::move(found->second);
-            requests.erase(found); // Consume before a notification can re-enter.
-            data->http = http;
-            if(error)
+            const String response = String(text, data->size);
+            const String trimmed = String(response).Trim();
+            // The exact response bytes are safe to store/export as Base64.
+            ZayWidgetDOM::SetValue(req.prefix + "body_b64", TextLiteral(EncodeBase64((bytes) text, data->size)));
+            // Expose short plain text for protocol parsing; arbitrary text stays in Base64.
+            bool plain = trimmed.Length() <= 4096;
+            const chars trimmedText = trimmed;
+            for(sint32 i = 0; plain && i < trimmed.Length(); ++i)
+                if((uint08) trimmedText[i] < 32 || trimmedText[i] == '\'' || trimmedText[i] == '\\') plain = false;
+            if(plain) ZayWidgetDOM::SetValue(req.prefix + "body", TextLiteral(trimmed));
+            if(ok && req.fields.Count() && trimmed.Left(1) == "{" && trimmed.Right(1) == "}")
             {
-                const char* reason = "NETWORK_ERROR";
-                switch(error)
+                const Context json(ST_Json, SO_OnlyReference, response, response.Length());
+                bool found = false;
+                for(sint32 i = 0; i < json.LengthOfNamable(); ++i)
                 {
-                case 2: reason = "TIMEOUT"; break;
-                case 3: reason = "INVALID_HEADER"; break;
-                case 4: reason = "RESPONSE_TOO_LARGE"; break;
-                case 5: reason = "BROWSER_TRANSPORT_UNAVAILABLE"; break;
-                case 6: reason = "REDIRECT_BLOCKED"; break;
-                case 7: reason = "RESPONSE_ALLOCATION_FAILED"; break;
+                    chararray key;
+                    const auto& child = json(i, &key);
+                    if(req.fields[0] == String(&key[0]))
+                    {found = child.LengthOfNamable() || child.LengthOfIndexable() || !child.GetText(); break;}
                 }
-                Failed(*data, reason);
-            }
-            else Received(data.release(), text);
-        }
-
-        EM_JS(void, ZayPostWasmSubmit, (int id, const char* urlptr,
-            const char* bodyptr, const char* headersptr), {
-            // Numeric errors match ZayPostWasmComplete. An ordinary fetch
-            // rejection cannot reveal whether CORS, TLS or a redirect caused it.
-            // Do not mislabel that rejection, log URLs/bodies, or retry a POST.
-            var requests = Module['zayFormPostRequests'];
-            if(!requests) requests = Module['zayFormPostRequests'] = new Map();
-            var request = {done: false, timer: null, controller: null, http: 0};
-            requests.set(id, request);
-            var finish = function(http, bytes, error) {
-                if(request.done) return;
-                request.done = true;
-                requests.delete(id);
-                if(request.timer !== null) clearTimeout(request.timer);
-                var pointer = 0;
-                try {
-                    if(bytes !== null) {
-                        pointer = _ZayPostWasmAllocate(bytes.byteLength + 1);
-                        if(!pointer) error = 7;
-                        else {
-                            HEAPU8.set(bytes, pointer);
-                            HEAPU8[pointer + bytes.byteLength] = 0;
-                        }
+                if(found)
+                {
+                    Publish(json, req.fields, req.prefix + "data.");
+                    if(PublishIdMaps(json, req.fields, req.prefix + "data."))
+                    {
+                        // Opaque tokens are transient. Do not retain a second copy for export.
+                        ZayWidgetDOM::SetValue(req.prefix + "body", "''");
+                        ZayWidgetDOM::SetValue(req.prefix + "body_b64", "''");
                     }
-                    _ZayPostWasmComplete(id, http, pointer, error);
-                } finally {
-                    if(pointer) _ZayPostWasmRelease(pointer);
+                    ZayWidgetDOM::SetValue(req.prefix + "schema", "1");
                 }
-            };
-            if(typeof fetch !== 'function' || typeof AbortController !== 'function' ||
-                typeof Headers !== 'function') {
-                finish(0, null, 5);
-                return;
-            }
-            var url = UTF8ToString(urlptr);
-            var body = UTF8ToString(bodyptr);
-            var headers = new Headers({
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                'Accept': 'application/json'
-            });
-            try {
-                var lines = UTF8ToString(headersptr).split('\n');
-                for(var index = 0; index < lines.length; ++index) {
-                    var line = lines[index].trim();
-                    if(!line) continue;
-                    var colon = line.indexOf(':');
-                    var name = line.slice(0, colon).trim();
-                    var value = line.slice(colon + 1).trim();
-                    var lower = name.toLowerCase();
-                    if(colon <= 0 || !name || !/^[A-Za-z0-9-]+$/.test(name) ||
-                        value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 ||
-                        lower === 'host' || lower === 'content-length' ||
-                        lower === 'transfer-encoding' || lower === 'connection' ||
-                        lower === 'cookie') {
-                        finish(0, null, 3);
-                        return;
-                    }
-                    headers.set(name, value);
-                }
-            } catch(error) {
-                finish(0, null, 3);
-                return;
-            }
-            request.controller = new AbortController();
-            request.timer = setTimeout(function() {
-                if(request.done) return;
-                request.controller.abort();
-                finish(request.http, null, 2);
-            }, 10000);
-            var maximum = 16 * 1024 * 1024;
-            var stopped = function(http, error) {
-                request.controller.abort();
-                finish(http, null, error);
-            };
-            Promise.resolve().then(function() {
-                if(request.done) return null;
-                return fetch(url, {
-                    method: 'POST', body: body, headers: headers,
-                    credentials: 'omit', redirect: 'error', mode: 'cors',
-                    cache: 'no-store', referrerPolicy: 'no-referrer',
-                    signal: request.controller.signal
-                });
-            }).then(async function(response) {
-                if(request.done || !response) return;
-                var http = response.status;
-                request.http = http;
-                if(response.redirected || (300 <= http && http < 400)) {
-                    stopped(http, 6);
-                    return;
-                }
-                if(http < 200 || 300 <= http) {
-                    // Keep the actual HTTP status; Received maps this to HTTP_ERROR.
-                    stopped(http, 0);
-                    return;
-                }
-                var declared = Number(response.headers.get('content-length'));
-                if(Number.isFinite(declared) && maximum < declared) {
-                    stopped(http, 4);
-                    return;
-                }
-                var bytes;
-                if(response.body && typeof response.body.getReader === 'function') {
-                    var reader = response.body.getReader();
-                    var chunks = [], total = 0;
-                    try {
-                        while(!request.done) {
-                            var part = await reader.read();
-                            if(request.done) return;
-                            if(part.done) break;
-                            total += part.value.byteLength;
-                            if(maximum < total) {
-                                stopped(http, 4);
-                                return;
-                            }
-                            chunks.push(part.value);
-                        }
-                    } finally {
-                        reader.releaseLock();
-                    }
-                    if(request.done) return;
-                    bytes = new Uint8Array(total);
-                    var offset = 0;
-                    for(var item = 0; item < chunks.length; ++item) {
-                        bytes.set(chunks[item], offset);
-                        offset += chunks[item].byteLength;
-                    }
-                } else {
-                    // Older fetch implementations may not expose a stream.
-                    bytes = new Uint8Array(await response.arrayBuffer());
-                    if(request.done) return;
-                    if(maximum < bytes.byteLength) {
-                        stopped(http, 4);
-                        return;
-                    }
-                }
-                finish(http, bytes, 0);
-            }).catch(function(error) {
-                // Timeout/reset already consumed their request, so late errors
-                // from abort or an old response cannot publish or notify twice.
-                if(!request.done) finish(request.http, null, 1);
-            });
-        });
-
-        EM_JS(void, ZayPostWasmCancel, (int id), {
-            var requests = Module['zayFormPostRequests'];
-            var request = requests && requests.get(id);
-            if(!request || request.done) return;
-            request.done = true;
-            requests.delete(id);
-            if(request.timer !== null) clearTimeout(request.timer);
-            if(request.controller) request.controller.abort();
-        });
-
-        inline void CancelWasm(const std::shared_ptr<State>& state)
-        {
-            auto& requests = WasmRequests();
-            for(auto i = requests.begin(); i != requests.end();)
-            {
-                if(i->second->state.lock() != state) { ++i; continue; }
-                const sint32 id = i->first;
-                i = requests.erase(i);
-                ZayPostWasmCancel(id);
             }
         }
-
-        inline void SendWasm(std::unique_ptr<Payload> data, const String& url,
-            const String& body, const String& headers)
-        {
-            auto& requests = WasmRequests();
-            static sint32 next = 0;
-            do { next = (next >= 2147483646)? 1 : next + 1; }
-            while(requests.count(next));
-            const sint32 id = next;
-            requests.emplace(id, std::move(data));
-            ZayPostWasmSubmit(id, url, body, headers);
-        }
-    #endif
+        Platform::UpdateAllViews();
+    }
 }
 
 inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
@@ -411,9 +307,6 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
     {
         // Ignore outstanding replies after logout/server change; no HTTP session.
         ++state->generation;
-        #if BOSS_WASM
-            ZayPostDetail::CancelWasm(state);
-        #endif
         BOSS_TRACE("[POST.GLUE] RESET");
     }, nullptr, "Invalidate outstanding form POST replies");
     NewZayson.AddGlue("restpostform", ZAY_DECLARE_GLUE(params, host, DispatchCallback, state)
@@ -421,8 +314,11 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         using namespace ZayPostDetail;
         const sint32 argc = params.ParamCount();
         BOSS_TRACE("[POST.GLUE] ENTER argc=%d host=%d", argc, host.IsAlive()? 1 : 0);
-        if(argc < 5 || ((argc - 5) % 2) != 0 || !host.IsAlive())
+        if(argc < 5 || !host.IsAlive())
         { BOSS_TRACE("[POST.GLUE] REJECT: invalid argument count or host"); return; }
+        // Optional trailing 0/1 after the complete Key,Value pairs.
+        const bool hasTlsOption = ((argc - 5) % 2) != 0;
+        const sint32 formEnd = argc - (hasTlsOption? 1 : 0);
         const String dom = params.Param(0).ToText();
         if(dom.Left(2) != "d." || !ValidName(dom.Offset(2), true))
         { BOSS_TRACE("[POST.GLUE] REJECT: invalid DOM name"); return; }
@@ -433,6 +329,10 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
             state->generation, ticket, prefix, dom, params.Param(3).ToText(), Strings(), 0}));
         Store(prefix, ticket, 0, 0);
         BOSS_TRACE("[POST.GLUE] START ticket=%d status=0", ticket);
+        const String tlsOption = hasTlsOption? params.Param(argc - 1).ToText() : String("0");
+        if(tlsOption != "0" && tlsOption != "1")
+        { Failed(*data, "INVALID_TLS_OPTION"); return; }
+        const bool ignoreSslErrors = (tlsOption == "1");
         const String url = params.Param(1).ToText();
         // Credentials must never be transmitted in a query, URL userinfo, or over HTTP.
         if(url.Left(8) != "https://" || url.Length() <= 8 || url.Find(0, "?") >= 0 ||
@@ -449,7 +349,7 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         }
         if(data->fields.Count() == 0) { Failed(*data, "RESPONSE_FIELDS_REQUIRED"); return; }
         String body;
-        for(sint32 i = 5; i < argc; i += 2)
+        for(sint32 i = 5; i < formEnd; i += 2)
         {
             const String key = params.Param(i).ToText();
             if(key.Length() == 0) { Failed(*data, "INVALID_FORM_FIELD"); return; }
@@ -460,15 +360,78 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         }
         const String headers = params.Param(4).ToText();
         // The callback owns its payload; the status pointer belongs to that payload.
-        BOSS_TRACE("[POST.GLUE] SEND ticket=%d fields=%d", data->ticket, (argc - 5) / 2);
-        #if BOSS_WASM
-            SendWasm(std::move(data), url, body, headers);
-        #else
-            auto* pending = data.release();
-            Platform::Utility::SendRequest(url, Received, pending, body, headers, &pending->http);
-        #endif
+        auto* pending = data.release();
+        BOSS_TRACE("[POST.GLUE] SEND ticket=%d fields=%d", pending->ticket, (formEnd - 5) / 2);
+        Platform::Utility::SendRequest(url, Received, pending, body, headers, &pending->http, nullptr, ignoreSslErrors);
         BOSS_TRACE("[POST.GLUE] SendRequest returned");
         // No logging of credentials, form data or unfiltered responses.
-    }, "[DomNameD:'d.reply'][HttpsUrl:'https://example.com/api'][ResponseFields:'items,name'][CallBack:''][Headers:''][Key:'key'][Value:'value']",
+    }, "[DomNameD:'d.reply'][HttpsUrl:'https://example.com/api'][ResponseFields:'items,name'][CallBack:''][Headers:''][Key:'key'][Value:'value']#[IgnoreSSLErrors:0]",
         "Asynchronous HTTPS form POST with response-field allowlist");
+
+    // Raw body POST, independent of the application's URL, protocol and business rules.
+    NewZayson.AddGlue("restpostbody", ZAY_DECLARE_GLUE(params, host, DispatchCallback, state)
+    {
+        using namespace ZayPostDetail;
+        const sint32 argc = params.ParamCount();
+        if(argc < 5 || argc > 7 || !host.IsAlive()) return;
+        const String dom = params.Param(0).ToText();
+        if(dom.Left(2) != "d." || !ValidName(dom.Offset(2), true)) return;
+        const String prefix = dom.Offset(2) + '.';
+        if(state->ticket >= 2147483646) state->ticket = 0;
+        const sint32 ticket = ++state->ticket;
+        Store(prefix, ticket, 0, 0);
+        const String url = params.Param(1).ToText();
+        if((url.Left(8) != "https://" && url.Left(7) != "http://") || url.Length() <= 7 ||
+            url.Find(0, "#") >= 0 || url.Find(0, "@") >= 0 || url.Find(0, "\\") >= 0 ||
+            url.Find(0, "\r") >= 0 || url.Find(0, "\n") >= 0)
+        {Store(prefix, ticket, -1, 0, "INVALID_HTTP_URL"); return;}
+        auto data = std::unique_ptr<BodyPayload>(new BodyPayload{
+            {host, DispatchCallback, state, state->generation, ticket, prefix, dom, String(), Strings(), 0}});
+        const Strings requested = String::Split(params.Param(4).ToText(), ',');
+        for(sint32 i = 0; i < requested.Count(); ++i)
+        {
+            const String field = String(requested[i]).Trim();
+            if(!field.Length()) continue;
+            if(!ValidName(field)) {Store(prefix, ticket, -1, 0, "INVALID_RESPONSE_FIELD"); return;}
+            data->request.fields.AtAdding() = field;
+        }
+        const String tlsOption = (6 < argc)? params.Param(6).ToText() : String("0");
+        if(tlsOption != "0" && tlsOption != "1")
+        {Store(prefix, ticket, -1, 0, "INVALID_TLS_OPTION"); return;}
+        const bool ignoreSslErrors = (tlsOption == "1");
+        if(ignoreSslErrors && url.Left(8) != "https://")
+        {Store(prefix, ticket, -1, 0, "HTTPS_URL_REQUIRED"); return;}
+        data->limit = 5 < argc? (sint32) params.Param(5).ToInteger() : 1024 * 1024;
+        if(data->limit < 1 || data->limit > 8 * 1024 * 1024)
+        {Store(prefix, ticket, -1, 0, "INVALID_RESPONSE_LIMIT"); return;}
+        const String body = params.Param(2).ToText();
+        const String headers = params.Param(3).ToText();
+        data->started = Platform::Utility::CurrentTimeMsec();
+        auto* pending = data.release();
+        Platform::Utility::SendRequest(url, BodyReceived, pending, body, headers, &pending->request.http, &pending->size, ignoreSslErrors);
+    }, "[DomNameD][Url][Body][Headers][ResponseFields:'']#[MaxResponseBytes:1048576][IgnoreSSLErrors:0]",
+        "Raw asynchronous HTTP POST. Poll status/ticket; raw response is Base64 and optional selected JSON fields are published.");
+
+    // Generic template and wire-data utilities; no application-specific fields.
+    NewZayson.AddGlue("textreplace", ZAY_DECLARE_GLUE(params)
+    {
+        if(!params.CanReturn() || params.ParamCount() < 3 || params.ParamCount() % 2 == 0) return;
+        String text = params.Param(0).ToText();
+        for(sint32 i = 1; i < params.ParamCount(); i += 2)
+        {
+            const String key = params.Param(i).ToText();
+            if(key.Length()) text.Replace(key, params.Param(i + 1).ToText());
+        }
+        params.Return(ZayPostDetail::TextLiteral(text));
+    }, "[Text][Search][Replacement]#[Search2][Replacement2]", "Replace text placeholders");
+    NewZayson.AddGlue("getcommentbase64", ZAY_DECLARE_GLUE(params)
+    {
+        if(params.ParamCount() != 2 || !params.CanReturn()) return;
+        const String dom = params.Param(0).ToText();
+        if(dom.Left(2) != "d." || !ZayPostDetail::ValidName(dom.Offset(2), true)) return;
+        const String text = ZayWidgetDOM::GetComment(dom.Offset(2));
+        const sint32 limit = params.Param(1).ToInteger();
+        if(limit < 0 || limit > 8 * 1024 * 1024 || text.Length() > limit) {params.Return("''"); return;}
+        params.Return(ZayPostDetail::TextLiteral(ZayPostDetail::EncodeBase64((bytes)(chars) text, text.Length())));
+    }, "[DomNameD][MaxBytes]", "Read exact comment bytes as Base64");
 }

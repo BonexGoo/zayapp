@@ -81,6 +81,11 @@ bool GlueNetwork::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
             auto Params = params.Param(2).ToText();
             auto CallBack = (3 < params.ParamCount())? params.Param(3).ToText() : String();
             auto ResName = (4 < params.ParamCount())? params.Param(4).ToText() : String();
+            const String TlsOption = (6 < params.ParamCount())? params.Param(6).ToText() : String("0");
+            if(TlsOption != "0" && TlsOption != "1") return;
+            const bool IgnoreSslErrors = (TlsOption == "1");
+            // The option is for regular GET requests, not image/CSV uploads.
+            if(IgnoreSslErrors && (ResName.Left(2) == "r." || !ResName.Right(4).CompareNoCase(".csv"))) return;
             if(DomNameD.Left(2) == "d.")
             {
                 auto Query = String::Format("%s?%s", (chars) HostUrl, (chars) Params);
@@ -97,7 +102,7 @@ bool GlueNetwork::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
                 auto Method = [](payload data, chars text)->void
                 {
                     std::unique_ptr<Payload> Data((Payload*) data);
-                    if(!Data->mHost.IsAlive()) return;
+                    if(!Data->mHost.IsAlive() || !text) return;
                     const String ResultJson = text;
                     const Context Json(ST_Json, SO_OnlyReference, ResultJson);
                     ZayWidgetDOM::SetJson(Json, Data->mDomNameD.Offset(2) + '.');
@@ -114,10 +119,10 @@ bool GlueNetwork::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
                 }
                 else if(!ResName.Right(4).CompareNoCase(".csv"))
                     Platform::Utility::SendCsvRequest(Query, String::FromAsset(ResName), Method, Data);
-                else Platform::Utility::SendRequest(Query, Method, Data);
+                else Platform::Utility::SendRequest(Query, Method, Data, nullptr, nullptr, nullptr, nullptr, IgnoreSslErrors);
             }
         }
-    }, "[DomNameD:'d.return'][HostUrl:'localhost/member/login'][Params:'id=aaaa&key=bbbb']#[CallBack:'gate1'][ResName:'r.grab']", "REST-API를 사용하여 결과를 DOM으로 받기");
+    }, "[DomNameD:'d.return'][HostUrl:'localhost/member/login'][Params:'id=aaaa&key=bbbb']#[CallBack:'gate1'][ResName:'r.grab'][RawHeader:''][IgnoreSSLErrors:0]", "REST-API를 사용하여 결과를 DOM으로 받기");
     RegisterRestPostForm(NewZayson, host, DispatchCallback);
     return true;
 }

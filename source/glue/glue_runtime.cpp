@@ -7,24 +7,11 @@ bool GlueRuntime::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
 {
     const auto SetLocale = context.host.Find<void(const String&)>("locale.set");
     const auto TurnLanguage = context.host.Find<void()>("language.turn");
-    const auto SetFullScreen = context.host.Find<void(sint32)>("window.fullscreen");
     auto* view = context.view;
     if(!SetLocale || !TurnLanguage || !view)
     {
         BOSS_TRACE("[runtime] Missing required GLUE host callback/view");
         return false;
-    }
-
-    //bx261206: maximize를 기존 호스트 전체화면 처리에 연결하고 명시적 진입·복귀를 지원
-    ZayWidgetDOM::SetValue("program.fullscreen_api_version", SetFullScreen? "1" : "0");
-    if(SetFullScreen)
-    {
-        const auto Host = context.host;
-        NewZayson.AddGlue("maximize", ZAY_DECLARE_GLUE(params, SetFullScreen, Host)
-        {
-            if(params.ParamCount() <= 1 && Host.IsAlive())
-                (*SetFullScreen)(params.ParamCount()? (params.Param(0).ToInteger() != 0? 1 : 0) : -1);
-        }, "#[Enabled:0|1]", "인자 없음: 전체화면 전환, 1: 전체화면, 0: 일반창 복귀");
     }
 
     ////////////////////////////////////////////////////////////////////////////////
@@ -94,6 +81,11 @@ bool GlueRuntime::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
         if(params.ParamCount() == 1)
         {
             auto Format = params.Param(0).ToText();
+            if(Format == "MSEC")
+            {
+                if(params.CanReturn()) params.Return(String::FromInteger((sint64) Platform::Utility::CurrentTimeMsec()));
+                return;
+            }
             String TimeTag;
             if(id_clock NewClock = Platform::Clock::CreateAsCurrent())
             {
@@ -110,6 +102,6 @@ bool GlueRuntime::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
             if(params.CanReturn())
                 params.Return('\'' + TimeTag + '\'');
         }
-    }, "[Format:'YYYYMMDD_HHMMSS']", "현재시간의 TimeTag를 반환");
+    }, "[Format:'YYYYMMDD_HHMMSS' or 'MSEC']", "현재시간의 TimeTag를 반환");
     return true;
 }

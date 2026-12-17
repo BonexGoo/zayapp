@@ -100,7 +100,7 @@ public:
     bool UpdateModifiedVds();
     void InitWidget(ZayWidget* widget, const String viewname);
     void RenderWindowOutline(ZayPanel& panel);
-    bool RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url);
+    bool RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url, UIStretchForm form = UISF_Strong);
     bool RenderUC_Lottie(ZayPanel& panel, chars assetname, double sec);
     bool RenderUC_Movie(ZayPanel& panel, chars assetname, double sec);
     bool RenderUC_APng(ZayPanel& panel, chars assetname, double sec);

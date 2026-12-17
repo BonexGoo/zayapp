@@ -1340,8 +1340,10 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         "dom",
         "file",
         "file_media",
+        "local",
         "uv_apng",
         "network",
+        "nodeclient",
         "payment",
         "navigation_and_depth",
         "graph_and_log",
@@ -1475,11 +1477,14 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         }
         jump(!Type.Compare("urlimage"))
         {
-            if(params.ParamCount() == 3)
+            if(params.ParamCount() == 3 || params.ParamCount() == 4)
             {
                 const double FadeSec = params.Param(1).ToFloat();
                 const String Url = params.Param(2).ToText();
-                HasRender = RenderUC_UrlImage(panel, FadeSec, Url);
+                bool HasError = false;
+                const UIStretchForm Form = (params.ParamCount() == 3)? UISF_Strong : params.ParamToUIStretchForm(3, HasError);
+                if(!HasError)
+                    HasRender = RenderUC_UrlImage(panel, FadeSec, Url, Form);
             }
         }
         jump(!Type.Compare("graph"))
@@ -1716,12 +1721,15 @@ bool ZayAppData::SetAppUrl(const String& url)
     ZayWidgetDOM::SetValue("program.remote_site","1");
     const String Url=Asset::GetWebFilesUrl();
     String Literal=Url; Literal.Replace("\\","\\\\"); Literal.Replace("'","\\'");
-    ZayWidgetDOM::SetValue("settings.app_url", '\''+Literal+'\'');
     ZayWidgetDOM::SetValue("program.app_url", '\''+Literal+'\'');
-    // Persist only after a validated site transition; the normal settings Gate can still save other options.
-    Context Settings;
-    ZayWidgetDOM::GetJson(Settings,"settings.");
-    Settings.SaveJson().ToAsset("main/widget/main_settings.json",true);
+    //bx261217: 임시 실행 창에서는 기본 사이트 주소를 저장하지 않는다.
+    if(Platform::Utility::GetLaunchParameter("preview") != "1")
+    {
+        ZayWidgetDOM::SetValue("settings.app_url", '\''+Literal+'\'');
+        Context Settings;
+        ZayWidgetDOM::GetJson(Settings,"settings.");
+        Settings.SaveJson().ToAsset("main/widget/main_settings.json",true);
+    }
     ZayWidgetDOM::SetComment("main_browser.url",Url);
     ZayWidgetDOM::SetValue("main_browser.url.text", '\''+Literal+'\'');
     ZayWidgetDOM::SetValue("program.appurl_error","''"); ZayWidgetDOM::SetValue("program.appurl_ok","1");
@@ -1896,7 +1904,7 @@ void ZayAppData::RenderWindowOutline(ZayPanel& panel)
         });
 }
 
-bool ZayAppData::RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url)
+bool ZayAppData::RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url, UIStretchForm form)
 {
     const String Url = url? url : "";
     if(Url.Left(7) != "http://" && Url.Left(8) != "https://")
@@ -1974,11 +1982,11 @@ bool ZayAppData::RenderUC_UrlImage(ZayPanel& panel, double fadesec, chars url)
             const sint32 Opacity = (CurUrlImage.mFadeMsec == 0)? 255 :
                 Math::Min(255 * (Platform::Utility::CurrentTimeMsec() - CurUrlImage.mLoadedMsec) / CurUrlImage.mFadeMsec, 255);
             ZAY_RGBA(panel, 128, 128, 128, Opacity)
-                panel.stretch(CurUrlImage.mImage, Image::Build::Force);
+                panel.stretch(CurUrlImage.mImage, Image::Build::Force, form);
             if(Opacity == 255)
                 CurUrlImage.mLoadedMsec = 0;
         }
-        else panel.stretch(CurUrlImage.mImage, Image::Build::Force);
+        else panel.stretch(CurUrlImage.mImage, Image::Build::Force, form);
     }
     return true;
 }

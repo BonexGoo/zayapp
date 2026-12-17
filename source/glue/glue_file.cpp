@@ -1,5 +1,6 @@
 ﻿#include <boss.hpp>
 #include "glue_file.hpp"
+#include "glue_json_export.hpp" //bx261211: Fast, escaped JSON for external exports.
 #include "file_system_engine.hpp"
 #include <service/boss_zay.hpp>
 #include <algorithm>
@@ -445,7 +446,7 @@ bool GlueFile::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
     // savejson: 지정한 DOM의 현재 값을 assets-rem의 JSON 파일에 저장합니다.
     NewZayson.AddGlue("savejson", ZAY_DECLARE_GLUE(params)
     {
-        if(params.ParamCount() == 2)
+        if(params.ParamCount() == 2 || params.ParamCount() == 3)
         {
             const String AssetName = params.Param(0).ToText();
             const String DomNameD = params.Param(1).ToText();
@@ -453,10 +454,85 @@ bool GlueFile::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
             {
                 BOSS::Context Json;
                 ZayWidgetDOM::GetJson(Json, DomNameD.Offset(2) + '.');
-                Json.SaveJson().ToAsset(AssetName, true);
+                const String JsonText = Json.SaveJson();
+                if(params.ParamCount() == 2 || AssetName.Length()) JsonText.ToAsset(AssetName, true);
+                if(params.ParamCount() == 3 && params.Param(2).ToInteger() != 0)
+                    Platform::Utility::SendToTextClipboard(JsonText);
             }
         }
-    }, "[AssetName:'main/widget/main_settings.json'][DomNameD:'d.settings']", "DOM을 JSON 에셋으로 저장");
+    }, "[AssetName:'main/widget/main_settings.json'][DomNameD:'d.settings']#[CopyToClipboard:0]", "DOM을 JSON 에셋으로 저장");
+
+    ////////////////////////////////////////////////////////////////////////////////
+    //bx261211: Export-only API; legacy savejson/loadjson keep their existing behavior.
+    // Empty AssetName skips disk I/O. Return 1 only after every requested output succeeds.
+    NewZayson.AddGlue("exportjson", ZAY_DECLARE_GLUE(params)
+    {
+        bool Success = false;
+        id_asset ExportAsset = nullptr;
+        try
+        {
+            if(params.ParamCount() == 2 || params.ParamCount() == 3)
+            {
+                const String AssetName = params.Param(0).ToText();
+                const String DomNameD = params.Param(1).ToText();
+                const bool CopyToClipboard = params.ParamCount() == 3 && params.Param(2).ToInteger() != 0;
+                std::string JsonText;
+                if((AssetName.Length() || CopyToClipboard) && JsonExport::SerializeDom(DomNameD, JsonText))
+                {
+                    Success = true;
+                    if(AssetName.Length())
+                    {
+                        ExportAsset = Asset::OpenForWrite(AssetName, true);
+                        if(ExportAsset)
+                        {
+                            const sint32 JsonBytes = static_cast<sint32>(JsonText.size());
+                            const sint32 BomWritten = Asset::Write(ExportAsset, (bytes) "\xEF\xBB\xBF", 3);
+                            const sint32 JsonWritten = (BomWritten == 3)
+                                ? Asset::Write(ExportAsset, (bytes) JsonText.data(), JsonBytes) : 0;
+                            Asset::Close(ExportAsset);
+                            ExportAsset = nullptr;
+                            Success = BomWritten == 3 && JsonWritten == JsonBytes;
+                            if(!Success) BOSS_TRACE("[exportjson] Incomplete file write");
+                        }
+                        else
+                        {
+                            Success = false;
+                            BOSS_TRACE("[exportjson] File open failed");
+                        }
+                    }
+                    if(Success && CopyToClipboard)
+                    {
+                        Platform::Utility::SendToTextClipboard(JsonText.c_str());
+                        const String CopiedText = Platform::Utility::RecvFromTextClipboard();
+                        Success = static_cast<std::size_t>(CopiedText.Length()) == JsonText.size() &&
+                            !Memory::Compare(static_cast<chars>(CopiedText), JsonText.data(), static_cast<sint32>(JsonText.size()));
+                        if(!Success) BOSS_TRACE("[exportjson] Clipboard verification failed");
+                    }
+                }
+                else BOSS_TRACE("[exportjson] Invalid export target");
+            }
+            else BOSS_TRACE("[exportjson] Invalid argument count");
+        }
+        catch(const std::bad_alloc&)
+        {
+            Success = false;
+            BOSS_TRACE("[exportjson] Allocation failed");
+        }
+        catch(const std::exception&)
+        {
+            Success = false;
+            BOSS_TRACE("[exportjson] Export failed");
+        }
+        catch(...)
+        {
+            Success = false;
+            BOSS_TRACE("[exportjson] Export failed");
+        }
+        if(ExportAsset) Asset::Close(ExportAsset);
+        ReturnFileStatus(params, Success);
+    }, "[AssetName:'payment/export.json'][DomNameD:'d.data']#[CopyToClipboard:0]",
+        "표준 JSON 내보내기: 빈 경로는 저장 생략, 파일 쓰기/클립보드 확인 성공 시 1 반환");
+    ZayWidgetDOM::SetValue("program.json_export_version", "1"); //bx261211: Capability for export-aware widgets.
 
     ////////////////////////////////////////////////////////////////////////////////
     // loadjson
