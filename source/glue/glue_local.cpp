@@ -5,6 +5,7 @@
 #include "glue_preview.hpp"
 #include "glue_text.hpp"
 #include "glue_agent.hpp"
+#include "glue_deploy.hpp" // bx261218
 #include <algorithm>
 #include <memory>
 
@@ -75,6 +76,7 @@ struct Binding {
     ZayGlue::Host host;
     String name, origin, root, statePath, stateBytes, syncName, syncText;
     AgentClient::Session agent;
+    SiteDeploy::Session deployment;
     AppPreview::Session preview;
     bool eligible=false, granted=false, asking=false;
     bool current() const {
@@ -90,10 +92,15 @@ struct Binding {
     }
     String permissionText() const { return "v1\n"+name+"\n"+origin+"\n"; }
     void init() {
-        eligible=AppSite::detail::validId(name) && local(origin) &&
+        // bx261218  The distributed GenZay site can request native access too.
+        // Match the entire URL. Reuse neither localhost grants nor destinations.
+        const bool distributed=name=="genzay" && (origin=="https://zaystart.com/genzay"
+            || origin=="http://zaystart.com/genzay");
+        eligible=AppSite::detail::validId(name) && (local(origin) || distributed) &&
             !Platform::Utility::GetLaunchParameter("preview").Length();
         if(current()) {
             const auto file=permissionPath();
+            deployment.init(file,permissionText());
             granted=file.Length() && readText(file)==permissionText();
         }
     }
@@ -104,11 +111,14 @@ struct Binding {
         if(!file.Length())return 3;
         if(enable) {
             const String title=lang=="ko"?u8"로컬 작업 허용":lang=="ja"?u8"ローカル作業の許可":"Allow local access";
-            const String question=lang=="ko"?u8"이 위젯이 로컬 파일을 읽고 쓰고, 로컬 AI 서비스를 시작하고 연결하도록 허용할까요?\n신뢰하는 사이트만 허용하세요. 설정에서 언제든 해제할 수 있습니다.":
-                lang=="ja"?u8"このウィジェットにローカルファイルの読み書きとローカル AI サービスの起動と接続を許可しますか？\n信頼できるサイトにのみ許可してください。設定でいつでも解除できます。":
-                "Allow this widget to read and write local files and start or connect to local AI services?\nOnly allow sites you trust. You can revoke access in Settings.";
+            const String question=lang=="ko"?u8"이 위젯이 로컬 파일을 읽고 쓰고, 로컬 AI 서비스를 시작하고 연결하도록 허용할까요?\n신뢰하는 사이트만 허용하세요. 이 주소의 선택을 기억합니다. 배포 대상은 설정에서 지정합니다.":
+                lang=="ja"?u8"このウィジェットにローカルファイルの読み書きとローカル AI サービスの起動と接続を許可しますか？\n信頼できるサイトにのみ許可してください。このアドレスの選択を記憶します。":
+                "Allow this widget to read and write local files and start or connect to local AI services?\nOnly allow sites you trust. Your choice is remembered for this address.";
             asking=true;
-            const auto result=Platform::Popup::MessageDialog(title,origin+"\n"+name+"\n\n"+question,DBT_YesNo);
+            const String warning=origin=="http://zaystart.com/genzay" ?
+                (lang=="ko"?u8"HTTP 연결입니다. 가능하면 HTTPS로 여세요.\n":
+                 lang=="ja"?u8"HTTP 接続です。HTTPS を推奨します。\n":"HTTP connection. Use HTTPS if available.\n"):"";
+            const auto result=Platform::Popup::MessageDialog(title,origin+"\n"+name+"\n\n"+warning+question,DBT_YesNo);
             asking=false;
             if(!current())return 0;
             if(result!=0)return result==1?4:0;
@@ -414,6 +424,22 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         const auto source=w.path(arg(p,0)),id=arg(p,2);
         const auto dest=F::join(arg(p,1),id);
         ok(p,AppSite::detail::validId(id)&&dest.Length()&&source!=dest&&AppSite::snapshot(source,dest,F::folder(dest)));
+    });
+    // bx261218  Keep site_publish intact for older widgets.
+    bind("site_destination",1,"[mode|path]",[](Binding& w,const P& p){
+        answer(p,w.deployment.field(arg(p,0)));
+    });
+    bind("site_configure",2,"[local|ftp|sftp][Language]",[](Binding& w,const P& p){
+        answer(p,w.deployment.configure(arg(p,0),arg(p,1),[&w](){return w.allowed();}));
+    });
+    bind("site_deploy",2,"[Id][Revision]",[](Binding& w,const P& p){
+        answer(p,w.deployment.start(w.root,arg(p,0),arg(p,1)));
+    });
+    bind("site_deploy_poll",0,"",[](Binding& w,const P& p){
+        answer(p,w.deployment.poll());
+    });
+    bind("site_deployed",1,"[Id]",[](Binding& w,const P& p){
+        if(p.CanReturn())p.Return(w.deployment.revision(w.root,arg(p,0)));
     });
     bind("site_preview",2,"[Path][Id]",[](Binding& w,const P& p){
         ok(p,w.preview.open(w.path(arg(p,0)),arg(p,1)));

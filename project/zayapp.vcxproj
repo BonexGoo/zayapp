@@ -59,6 +59,9 @@
     <ClInclude Include="..\source\glue\glue_local.hpp" />
     <ClInclude Include="..\source\glue\glue_files_local.hpp" />
     <ClInclude Include="..\source\glue\glue_appsite.hpp" />
+    <ClInclude Include="..\source\glue\glue_deploy.hpp" />
+    <ClInclude Include="..\source\glue\glue_deploy_local.hpp" />
+    <ClInclude Include="..\source\glue\glue_deploy_remote.hpp" />
     <ClInclude Include="..\source\glue\glue_preview.hpp" />
     <ClInclude Include="..\source\glue\glue_text.hpp" />
     <ClInclude Include="..\source\glue\glue_agent.hpp" />

@@ -105,6 +105,15 @@
     <ClInclude Include="..\source\glue\glue_appsite.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_deploy.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_deploy_local.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\glue_deploy_remote.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_preview.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
