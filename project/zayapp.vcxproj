@@ -62,6 +62,13 @@
     <ClInclude Include="..\source\glue\glue_deploy.hpp" />
     <ClInclude Include="..\source\glue\glue_deploy_local.hpp" />
     <ClInclude Include="..\source\glue\glue_deploy_remote.hpp" />
+    <ClInclude Include="..\source\glue\glue_deploy_github.hpp" />
+    <ClInclude Include="..\source\glue\glue_deploy_connection.hpp" />
+    <ClInclude Include="..\source\glue\glue_site_picker.hpp" />
+    <ClInclude Include="..\source\glue\glue_site_secret.hpp" />
+    <ClInclude Include="..\source\glue\glue_site_brain.hpp" />
+    <ClInclude Include="..\source\glue\glue_site_page.hpp" />
+    <ClInclude Include="..\source\glue\glue_site_template.hpp" />
     <ClInclude Include="..\source\glue\glue_preview.hpp" />
     <ClInclude Include="..\source\glue\glue_text.hpp" />
     <ClInclude Include="..\source\glue\glue_agent.hpp" />
@@ -109,6 +116,7 @@
     <ClCompile Include="..\source\glue\glue_installation.cpp" />
     <ClCompile Include="..\source\glue\glue_instrumentation.cpp" />
     <ClCompile Include="..\source\glue\glue_local.cpp" />
+    <ClCompile Include="..\source\glue\glue_deploy_connection.cpp" />
     <ClCompile Include="..\source\glue\glue_media.cpp" />
     <ClCompile Include="..\source\glue\glue_navigation_and_depth.cpp" />
     <ClCompile Include="..\source\glue\glue_network.cpp" />

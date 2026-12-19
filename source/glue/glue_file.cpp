@@ -279,8 +279,11 @@ bool GlueFile::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
 
     ////////////////////////////////////////////////////////////////////////////////
     // gettext
-    NewZayson.AddGlue("gettext", ZAY_DECLARE_GLUE(params, view)
+    // GenZay edits and selects files inside the widget, including after an asset-cache rollback.
+    const bool inAppInputs=context.viewname=="genzay";
+    NewZayson.AddGlue("gettext", ZAY_DECLARE_GLUE(params, view, inAppInputs)
     {
+        if(inAppInputs)return;
         if(params.ParamCount() == 2)
         {
             auto Title = params.Param(0).ToText();
@@ -580,8 +583,9 @@ bool GlueFile::Register(ZaySon& NewZayson, const ZayGlue::Bindings& context)
             ReturnFileStatus(p, files->PublishDrives(p.Param(0).ToText()));
     }, "[ResultDom:'d.files.drives']", "Enumerate local volumes");
 
-    NewZayson.AddGlue("file_folder_pick", ZAY_DECLARE_GLUE(p, files)
+    NewZayson.AddGlue("file_folder_pick", ZAY_DECLARE_GLUE(p, files, inAppInputs)
     {
+        if(inAppInputs){ReturnFileStatus(p,false);return;}
         if(p.ParamCount() != 1 || !files->host.IsAlive() || !FileDomTarget(p.Param(0).ToText())) return;
         if(!NativeFilesAvailable("folder_picker")) { ReturnFileStatus(p, files->Publish(p.Param(0).ToText(), FileError("UNSUPPORTED_PLATFORM"))); return; }
         const auto path = BOSS::FileSystem::Engine::PickDirectory();

@@ -2,7 +2,6 @@
 #include "resource.hpp"
 
 #include <format/boss_bmp.hpp>
-#include <format/boss_png.hpp>
 #include <platform/boss_platform.hpp>
 #include <service/boss_boxr.hpp>
 
@@ -75,22 +74,15 @@ namespace BOSS
             // 로딩실패시
             if(!Exist)
             {
-                if(id_asset_read PngAsset = Asset::OpenForRead(gMainAtlasDir + "noimg.png"))
+                //bx261219 대체 이미지도 PNG 애드온으로 읽고 실패하면 기존 빨간 비트맵을 사용
+                id_bitmap NewBitmap = BoxrBuilder::MakeBitmap(gMainAtlasDir + "noimg.png");
+                if(!NewBitmap)
                 {
-                    const sint32 PngSize = Asset::Size(PngAsset);
-                    buffer PngBuffer = Buffer::Alloc(BOSS_DBG PngSize);
-                    Asset::Read(PngAsset, (uint08*) PngBuffer, PngSize);
-                    Asset::Close(PngAsset);
-                    mImage->LoadBitmap(Png().ToBmp((bytes) PngBuffer, true));
-                    Buffer::Free(PngBuffer);
-                }
-                else
-                {
-                    id_bitmap NewBitmap = Bmp::Create(4, 10, 10);
+                    NewBitmap = Bmp::Create(4, 10, 10);
                     Bmp::FillColor(NewBitmap, Color(255, 0, 0).argb);
-                    id_bitmap OldBitmap = mImage->ChangeBitmap(NewBitmap);
-                    Bmp::Remove(OldBitmap);
                 }
+                id_bitmap OldBitmap = mImage->ChangeBitmap(NewBitmap);
+                Bmp::Remove(OldBitmap);
             }
         }
         mExist = Exist;

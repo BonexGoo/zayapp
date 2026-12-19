@@ -5,7 +5,6 @@
 #include <string>
 #include <algorithm>
 #include <format/boss_bmp.hpp>
-#include <format/boss_png.hpp>
 #include "glue_serial_print_cp949.hpp"
 
 ZAY_DECLARE_GLUE_CLASS("device_channel", GlueDeviceChannel)
@@ -320,28 +319,17 @@ namespace
             return false;
         }
         std::string Data(Size, '\0');
-        Asset::Read(AssetID, (uint08*) &Data[0], Size);
+        const sint32 ReadSize = Asset::Read(AssetID, (uint08*) &Data[0], Size);
         Asset::Close(AssetID);
+        if(ReadSize != Size) return false;
         const auto* Raw = (const unsigned char*) Data.data();
         const unsigned char Signature[] = {137,80,78,71,13,10,26,10};
         for(sint32 i = 0; i < 8; ++i) if(Raw[i] != Signature[i]) return false;
         if(PrintBE32(Raw + 8) != 13 || Data.compare(12, 4, "IHDR") != 0) return false;
         const uint32 Width = PrintBE32(Raw + 16), Height = PrintBE32(Raw + 20);
         if(Width == 0 || Height == 0 || Width > 1024 || Height > 1024) return false;
-        bool End = false;
-        for(size_t Pos = 8; Pos + 12 <= Data.size();)
-        {
-            const uint32 Len = PrintBE32(Raw + Pos);
-            if(Len > Data.size() - Pos - 12) return false;
-            if(Data.compare(Pos + 4, 4, "IEND") == 0)
-            {
-                End = (Len == 0 && Pos + 12 == Data.size());
-                break;
-            }
-            Pos += Len + 12;
-        }
-        if(!End) return false;
-        id_bitmap Bitmap = Png().ToBmp((bytes) Raw, true);
+        // The printer size limit is checked above. AddOn validates the chunks and CRCs.
+        id_bitmap Bitmap = AddOn::Png::ToBmp((bytes) Raw, ReadSize, true, true);
         if(!Bitmap) return false;
         const sint32 SW = Bmp::GetWidth(Bitmap), SH = Bmp::GetHeight(Bitmap);
         if(SW <= 0 || SH <= 0 || (uint32) SW != Width || (uint32) SH != Height)

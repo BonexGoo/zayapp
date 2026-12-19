@@ -65,7 +65,8 @@ struct Update {
 };
 } // namespace local_detail
 
-inline bool publish(const BOSS::String& sourceAbs, const BOSS::String& parentAbs, const BOSS::String& id) {
+inline bool publish(const BOSS::String& sourceAbs, const BOSS::String& parentAbs, const BOSS::String& id,
+                    const BOSS::String& page=BOSS::String()) {
     using namespace local_detail;
     namespace pkg = AppSite::detail;
     if(!pkg::validId(id)) return false;
@@ -82,8 +83,12 @@ inline bool publish(const BOSS::String& sourceAbs, const BOSS::String& parentAbs
     for(const auto dir : pkg::roots) if(!tx.dirs.make(F::join(target, dir))) return false;
     for(const auto& rel : assets)
         if(!tx.prepare(target, rel, F::join(source, rel, false))) return false;
-    for(const auto rel : pkg::headers)
-        if(!tx.prepare(target, rel, F::join(source, rel, false))) return false;
+    //bx261219 Install the revision's page within the existing rollback transaction.
+    for(const auto rel : pkg::headers) {
+        if(page.Length() && String(rel)=="index.html") {
+            if(!tx.prepare(target,rel,String(),page))return false;
+        } else if(!tx.prepare(target, rel, F::join(source, rel, false))) return false;
+    }
     for(auto& item : tx.items) if(!tx.install(item)) return false;
 
     // Rebuild from this revision's allowlist, not a directory scan. This

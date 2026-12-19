@@ -10,6 +10,7 @@ QT_PACKAGE_RPATH = no #ok #no
 }
 
 CONFIG += c++17
+win32:LIBS += -lcrypt32
 QT -= bluetooth
 wasm{
     QT_WASM_INITIAL_MEMORY = 128MB
@@ -64,12 +65,20 @@ HEADERS += ../source/glue/glue_installation.hpp
 SOURCES += ../source/glue/glue_instrumentation.cpp
 HEADERS += ../source/glue/glue_instrumentation.hpp
 SOURCES += ../source/glue/glue_local.cpp
+SOURCES += ../source/glue/glue_deploy_connection.cpp
 HEADERS += ../source/glue/glue_local.hpp
 HEADERS += ../source/glue/glue_files_local.hpp
 HEADERS += ../source/glue/glue_appsite.hpp
 HEADERS += ../source/glue/glue_deploy.hpp
 HEADERS += ../source/glue/glue_deploy_local.hpp
 HEADERS += ../source/glue/glue_deploy_remote.hpp
+HEADERS += ../source/glue/glue_deploy_github.hpp
+HEADERS += ../source/glue/glue_deploy_connection.hpp
+HEADERS += ../source/glue/glue_site_picker.hpp
+HEADERS += ../source/glue/glue_site_secret.hpp
+HEADERS += ../source/glue/glue_site_brain.hpp
+HEADERS += ../source/glue/glue_site_page.hpp
+HEADERS += ../source/glue/glue_site_template.hpp
 HEADERS += ../source/glue/glue_preview.hpp
 HEADERS += ../source/glue/glue_text.hpp
 HEADERS += ../source/glue/glue_agent.hpp
