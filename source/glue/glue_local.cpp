@@ -656,9 +656,23 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         ok(p,w.preview.open(w.path(arg(p,0)),arg(p,1)));
     });
     bind("site_preview_tick",0,"",[](Binding& w,const P& p){ok(p,w.preview.tick());});
+    //bx261221 A capture source is native and scoped to this widget. It accepts no
+    // widget path, prompt or DOM result. Local file access still requires allowed().
+    AgentClient::CaptureCall capture;
+    if(auto slot=ctx.host.Find<AgentClient::CaptureCall&()>("agent.capture."+ctx.viewname))
+        capture=(*slot)();
     auto task=[&](chars name,chars action) {
         const bool inlineInstall=String(name)=="site_install";
-        bind(name,1,"[ResultDom]#[PromptComment][ImageList]",[action,b,inlineInstall](Binding& w,const P& p){
+        zay.AddGlue(name,ZAY_DECLARE_GLUE(p,b,inlineInstall,action,capture) {
+            Binding& w=*b;
+            if(p.ParamCount()==1 && arg(p,0)=="@capture") {
+                const String op=action;
+                const bool supported=op=="status" || op=="login" || op=="generate" || op=="poll";
+                ok(p,supported && capture && w.host.IsAlive() && w.origin==cleanUrl(Asset::GetWebFilesUrl()) &&
+                    capture(action,std::shared_ptr<AgentClient::Session>(b,&w.agent)));
+                return;
+            }
+            if(!p.ParamCount() || !w.allowed()) {ok(p,false);return;}
             const String out=w.dom(arg(p,0));
             if(!out.Length())return;
             if(String(action)=="status" && arg(p,1)=="cancel") {
@@ -693,7 +707,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
             }
             w.agent.call(action,out,w.memo(arg(p,1)),attachments);
             if(String(action)!="poll")AgentPump::instance().schedule(b);
-        });
+        },"[ResultDom]#[PromptComment][ImageList]","Agent operations");
     };
     task("agent_status","status");task("agent_login","login");task("agent_logout","logout");
     task("site_install","install");

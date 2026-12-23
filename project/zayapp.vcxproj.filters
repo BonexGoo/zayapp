@@ -90,6 +90,15 @@
     <ClInclude Include="..\source\glue\glue_input.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
+    <ClInclude Include="..\source\glue\glue_window_automation.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\automation_engine.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
+    <ClInclude Include="..\source\glue\automation_json.hpp">
+      <Filter>source\glue</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\glue\glue_installation.hpp">
       <Filter>source\glue</Filter>
     </ClInclude>
@@ -261,6 +270,12 @@
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_input.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\glue_window_automation.cpp">
+      <Filter>source\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\source\glue\automation_engine.cpp">
       <Filter>source\glue</Filter>
     </ClCompile>
     <ClCompile Include="..\source\glue\glue_installation.cpp">

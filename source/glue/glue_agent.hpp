@@ -1,4 +1,7 @@
 #pragma once
+#include <cstdlib>
+#include <functional>
+#include <memory>
 #include "glue_text.hpp"
 #include "glue_files_local.hpp"
 #include <platform/boss_platform.hpp>
@@ -140,6 +143,59 @@ class Launch {
         Platform::Popup::OpenProgramDialog("powershell.exe",cmd,false,true,workDir);
     }
 
+    //bx261221 Native-only mode. Reuse the same endpoint and launch policy.
+    // No PATH lookup, file association, package installation or wrapper fallback.
+    String startNative(const String& cli,const String& work,const String& options) {
+#if BOSS_WINDOWS
+        // OpenProgramDialog inherits the parent environment. Do not forward
+        // API credentials or endpoint overrides to a ChatGPT login session.
+        for(auto key:{"OPENAI_API_KEY","CODEX_API_KEY","OPENAI_BASE_URL","CODEX_AUTH_JSON"}) {
+            const auto value=std::getenv(key);
+            if(value && *value)return "AGENT_POLICY_MISMATCH";
+        }
+        auto folder=[](wchars key) {
+            const auto value=_wgetenv(key);
+            return value?String::FromWChars(value):String();
+        };
+        auto check=[&](const String& root,const String& relative,chars origin) {
+            if(program.Length() || !root.Length())return;
+            const auto candidate=F::join(root,relative,false);
+            if(F::file(candidate)) {program=candidate;source=origin;}
+        };
+        auto vendor=[&](const String& root) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+            const String package="codex-win32-arm64", target="aarch64-pc-windows-msvc";
+#else
+            const String package="codex-win32-x64", target="x86_64-pc-windows-msvc";
+#endif
+            const String base="node_modules/@openai/", path="/vendor/"+target+"/codex/codex.exe";
+            check(root,base+"codex/"+base+package+path,"vendor");
+            check(root,base+package+path,"vendor");
+            check(root,base+"codex"+path,"vendor");
+        };
+        vendor(cli);
+        check(folder(L"LOCALAPPDATA"),"Programs/OpenAI/Codex/bin/codex.exe","official");
+        check(folder(L"USERPROFILE"),".local/bin/codex.exe","local");
+        vendor(F::join(folder(L"APPDATA"),"npm",false));
+        if(!program.Length())return "AGENT_MISSING";
+        // The returned token identifies this exact child. Never close a
+        // listener found on the port, or a process owned by another app.
+        struct Owner {
+            ublock handle=0;
+            ~Owner() {if(handle)Platform::Popup::CloseProgramDialog(handle);}
+        };
+        static Owner owner;
+        if(owner.handle)Platform::Popup::CloseProgramDialog(owner.handle);
+        owner.handle=0;
+        progress="SPAWN";
+        Platform::Popup::OpenProgramDialog(program,options.Offset(1),false,true,work,&owner.handle);
+        if(!owner.handle)return "AGENT_START_FAILED";
+        return {};
+#else
+        return "AGENT_UNSUPPORTED";
+#endif
+    }
+
     static bool occupied(uint16 port) {
         const auto s=Socket::OpenForTCP();
         if(!s)return true;
@@ -163,7 +219,7 @@ public:
         guard=nullptr; marker.Empty(); attempted=false;
     }
     bool waiting() const {return attempted;}
-    bool leader() const {return marker.Length()!=0;}
+    bool leader() const {return marker.Length()!=0 || program.Length()!=0;}
     const String& stage() const {return progress;}
     const String& location() const {return source;}
     const String& cliVersion() const {return version;}
@@ -195,7 +251,7 @@ public:
         if(info=="failed")return "AGENT_START_FAILED";
         return {};
     }
-    String begin(uint16 port,bool install) {
+    String begin(uint16 port,bool install,bool direct) {
         if(attempted)return {};
         attempted=true;
         const String os=Platform::Utility::GetOSName();
@@ -214,12 +270,6 @@ public:
         if(!base.Length() || !F::make(base))return "AGENT_START_FAILED";
         const auto work=F::join(base,"empty"),cli=F::join(base,"cli");
         if(!F::make(work)||!F::make(cli)||!F::list(work).empty())return "AGENT_START_FAILED";
-        // A late exit of an earlier server must not modify a newer attempt.
-        const String suffix=os=="WINDOWS"?"-"+String::FromInteger(sint64(Platform::Utility::CurrentTimeMsec())):String();
-        const auto record="boot-"+digits+suffix+".txt";
-        progress="SHELL";
-        marker=F::join(base,record);
-        if(!marker.Length())return "AGENT_START_FAILED";
         const String options=" app-server --listen ws://127.0.0.1:"+digits+
             " --strict-config -c forced_login_method=chatgpt -c cli_auth_credentials_store=keyring"
             " -c history.persistence=none -c analytics.enabled=false -c project_doc_max_bytes=0"
@@ -229,6 +279,13 @@ public:
             " -c features.multi_agent=false -c features.multi_agent_v2=false -c features.memories=false"
             " -c features.code_mode=false -c features.code_mode_host=false -c features.remote_plugin=false"
             " -c features.skill_mcp_dependency_install=false";
+        if(direct)return startNative(cli,work,options);
+        // A late exit of an earlier server must not modify a newer attempt.
+        const String suffix=os=="WINDOWS"?"-"+String::FromInteger(sint64(Platform::Utility::CurrentTimeMsec())):String();
+        const auto record="boot-"+digits+suffix+".txt";
+        progress="SHELL";
+        marker=F::join(base,record);
+        if(!marker.Length())return "AGENT_START_FAILED";
         if(os=="WINDOWS") {
             workDir=work;
             resultFile="..\\"+record;
@@ -277,6 +334,8 @@ class Session {
     uint64 deadline=0;
     String op, dom, input, loginId, threadId, turnId, answer;
     bool connected=false, polling=false;
+    bool nativeOnly=false, completed=false;
+    String response, failure;
     Launch launcher;
     uint16 port=0;
     uint64 probed=0, nextProbe=0, bootLimit=0, statusLimit=0;
@@ -336,6 +395,7 @@ class Session {
         ZayWidgetDOM::SetValue(dom+".busy",phase==Idle?"0":"1");
     }
     void finish(const String& error="") {
+        completed=true; failure=error; response=error.Length()?String():answer;
         if(error.Length()) {
             if(phase==Opening || phase==Init || phase==Policy || phase==Account || phase==SigningIn ||
                 error=="AGENT_DISCONNECTED" || error=="AGENT_SEND_FAILED")connected=false;
@@ -580,7 +640,7 @@ class Session {
                 disconnect();
                 if(!launcher.waiting()) {
                     if(op=="logout")return finish("AGENT_OFFLINE");
-                    const auto error=launcher.begin(port,op=="install");
+                    const auto error=launcher.begin(port,op=="install",nativeOnly);
                     if(error.Length())return finish(error);
                     bootLimit=now+(op=="install"?180000:20000);
                     stage=launcher.stage();
@@ -617,6 +677,18 @@ public:
     Session& operator=(const Session&)=delete;
     ~Session() { close(); }
     bool active() const { return phase!=Idle; }
+    bool succeeded() const {return completed && !failure.Length();}
+    bool signedIn() const {return connected;}
+    String answerText() const {return response;}
+    String lastError() const {return failure;}
+    void cancel() {
+        if(!nativeOnly || !active() || polling)return;
+        if(phase==Answer)
+            request(Denying,"turn/interrupt","{\"threadId\":"+quoted(threadId)+",\"turnId\":"+quoted(turnId)+"}");
+        else if(phase==SigningIn)
+            request(Denying,"account/login/cancel","{\"loginId\":"+quoted(loginId)+"}");
+        if(active())finish("AGENT_CANCELLED");
+    }
     bool advance() {
         if(!active() || polling) return false;
         struct Guard { bool& flag; ~Guard(){flag=false;} } guard{polling};
@@ -629,13 +701,14 @@ public:
     }
     void reset() {
         close();
+        nativeOnly=completed=false; response.Empty(); failure.Empty();
         connected=false;
         dom.Empty(); op.Empty(); input.Empty(); answer.Empty();
         loginId.Empty(); threadId.Empty(); turnId.Empty();
     }
 
     void call(const String& operation, const String& outputDom, const String& prompt=String(),
-              const std::vector<String>& imagePaths={}) {
+              const std::vector<String>& imagePaths={}, bool direct=false) {
         if(!outputDom.Length() || polling)return;
         if(operation=="poll" || operation=="cancel-status") {
             if(active() && dom==outputDom) {
@@ -658,10 +731,12 @@ public:
             return;
         }
         if(phase!=Idle)return;
+        nativeOnly=direct; completed=false; response.Empty(); failure.Empty();
         started=Platform::Utility::CurrentTimeMsec();
         stage="CHECK";seconds=-1;port=0;
         cliSource.Empty();cliVersion.Empty();route.Empty();serverRoute.Empty();lastStep.Empty();
         dom=outputDom; op=operation; if(op!="generate") connected=false;
+        if(nativeOnly && op=="install")return finish("AGENT_UNSUPPORTED");
         if(op=="generate") {
             if(!prompt.Trim().Length()) return finish("EMPTY_PROMPT");
             input="[{\"type\":\"text\",\"text\":"+quoted(prompt)+"}";
@@ -684,4 +759,5 @@ public:
         if(socket)update();
     }
 };
+using CaptureCall=std::function<bool(chars,std::shared_ptr<Session>)>;
 } // namespace AgentClient

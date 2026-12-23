@@ -60,6 +60,17 @@ SOURCES += ../source/glue/glue_graph_and_log.cpp
 HEADERS += ../source/glue/glue_graph_and_log.hpp
 SOURCES += ../source/glue/glue_input.cpp
 HEADERS += ../source/glue/glue_input.hpp
+SOURCES += ../source/glue/glue_window_automation.cpp
+HEADERS += ../source/glue/glue_window_automation.hpp
+HEADERS += ../source/glue/automation_engine.hpp
+HEADERS += ../source/glue/automation_json.hpp
+win32|android {
+    CONFIG += exceptions
+    CONFIG -= precompile_header
+    msvc:QMAKE_CXXFLAGS += /utf-8 /bigobj
+    win32-g++:LIBS += -luser32 -lgdi32 -lpsapi
+    SOURCES += ../source/glue/automation_engine.cpp
+}
 SOURCES += ../source/glue/glue_installation.cpp
 HEADERS += ../source/glue/glue_installation.hpp
 SOURCES += ../source/glue/glue_instrumentation.cpp
@@ -171,4 +182,15 @@ android{
     ASSETS_ANDROID.path = /assets
     INSTALLS += ASSETS_ANDROID
     ANDROID_PACKAGE_SOURCE_DIR = $$PWD/../common/android
+
+    #bx261221 ZayApp owns the manifest. Package the shared Android implementation.
+    DEFINES += BOSS_ENABLE_WINDOW_AUTOMATION
+    WINDOW_PLATFORM = $$clean_path($$PWD/../../Boss2D/platform/android)
+    WINDOW_JAVA.files = $$WINDOW_PLATFORM/src/org/boss2d/platform/WindowAccess.java
+    WINDOW_JAVA.path = /src/org/boss2d/platform
+    WINDOW_XML.files = $$WINDOW_PLATFORM/res/xml/window_access.xml
+    WINDOW_XML.path = /res/xml
+    WINDOW_VALUES.files = $$WINDOW_PLATFORM/res/values/window_access.xml
+    WINDOW_VALUES.path = /res/values
+    INSTALLS += WINDOW_JAVA WINDOW_XML WINDOW_VALUES
 }

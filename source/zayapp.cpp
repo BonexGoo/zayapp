@@ -1316,6 +1316,43 @@ void ZayAppData::PrepareGlueHost()
     mGluePrepared = true;
 }
 
+//bx261221 ZayApp chooses which widgets receive OS input bindings. Browsing
+// unrelated remote sites must not give scripts access to other applications.
+static bool HasWindowAutomation(const String& viewname)
+{
+    const chars origin = Asset::GetWebFilesUrl();
+    if(!origin || !*origin) return true;
+    std::string url(origin);
+    const bool https = url.compare(0, 8, "https://") == 0;
+    if(!https && url.compare(0, 7, "http://") != 0) return false;
+    const size_t begin = https ? 8 : 7;
+    const auto host = url.substr(begin, url.find_first_of("/?#", begin) - begin);
+    const auto port = host.find(':');
+    const auto name = host.substr(0, port);
+    if(name == "localhost" || name == "127.0.0.1")
+        return port == std::string::npos || (port + 1 < host.size()
+            && host.find_first_not_of("0123456789", port + 1) == std::string::npos);
+
+    #if BOSS_ANDROID
+    // Android hosts the selected deck in QtActivity without desktop shortcut arguments.
+    // Bind only the active app from the HTTPS deck opened in the ZayApp address bar.
+    const sint32 index = FindAppIndex(viewname);
+    return https && index >= 0 && viewname != "main"
+        && ZayWidgetDOM::GetComment("main_browser.url") == origin
+        && ZayWidgetDOM::GetValue("deck.focus").ToInteger() == index
+        && Platform::Utility::GetLaunchParameter("preview") != "1";
+    #else
+    // A remote standalone app is scoped to its own HTTPS shortcut and view.
+    if(!https || !viewname.Length() || Platform::Utility::GetLaunchParameter("app") != viewname)
+        return false;
+    const String launch = CompleteAppSiteAddress(Platform::Utility::GetLaunchParameter("url"));
+    std::string site((chars) launch);
+    if(!site.empty() && site.back() == '/') site.pop_back();
+    if(url.back() == '/') url.pop_back();
+    return url == site;
+    #endif
+}
+
 void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
 {
     PrepareGlueHost();
@@ -1353,6 +1390,8 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         "vds",
     };
     const ZayGlue::Bindings GlueBindings(this, widget, viewname, mGlueHost);
+    if(HasWindowAutomation(viewname))
+        ZayGlue::Add("window_automation", NewZayson, GlueBindings);
     for(chars GlueClass : GlueClasses)
         ZayGlue::Add(GlueClass, NewZayson, GlueBindings);
 
