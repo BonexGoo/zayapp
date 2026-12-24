@@ -74,7 +74,7 @@ struct Status {
     std::string scenarioTitle{};
 };
 
-// Only a verified recovery before mouse-down can restart the input preflight.
+// Restart preflight only when the platform confirms that no press was attempted.
 struct InputRepaired {};
 
 struct Review {
@@ -132,7 +132,7 @@ struct Hooks {
     std::function<void()> onSnapshot;
     // Confirmed expansion of the selected root after a delivered tap. Never infer from coverage alone.
     std::function<bool()> targetMaximized;
-    // Error-only offer. The supplied callback remains valid after run() returns.
+    // Offer only for a confirmed out-of-frame result after a tap. Valid after run() returns.
     std::function<void(Review)> review;
     // Optional desktop editor. Capture is masked exactly like a normal frame.
     std::function<PauseEdit()> pauseRequest;
@@ -141,6 +141,12 @@ struct Hooks {
     // Optional worker-side RGB decoder for this run's own masked report images.
     std::function<Image(const std::vector<unsigned char>&)> decodePng{};
 };
+
+// Read just the two persisted totals for the selected desktop profile, without
+// creating a run, decoding button patches, sending input or taking a capture.
+struct LearningCounts { int screens=0, buttons=0; };
+LearningCounts desktopLearning(const std::filesystem::path& root, const std::string& key,
+                               int mask, int width, int height);
 
 // Verified desktop QA transitions in this program, root size and mask. No input or writes.
 struct Scenario { std::string id, title, detail; };

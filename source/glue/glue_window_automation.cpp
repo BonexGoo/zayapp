@@ -105,6 +105,7 @@ struct Viewport {
     rect128 area{}; // Physical pixels relative to the host client origin.
 };
 string captureMessage(const string& code) {
+    if(code=="area") return "[area] 본창과 팝업 전체가 창틀 안쪽에 들어오도록 배치하세요.";
     if(code=="bounds") return "[bounds] 본창이나 팝업 위치를 다시 확인할 수 없습니다.";
     if(code=="switch") return "[switch] 창 전환이 끝나지 않아 입력을 중지했습니다.";
     if(code=="target") return "[target] 대상 창이 바뀌었거나 닫혔습니다. 다시 선택하세요.";
@@ -184,7 +185,7 @@ struct Device {
         return !closed && !minimized && std::exchange(maximized,false);
     }
     // This is a wake-up, not permission to change the stacking order. Only the
-    // UI thread can verify an inversion and attempt a single, non-activating raise.
+    // UI thread verifies the order and schedules foreground retries without replaying input.
     bool orderRequested=false;
     bool requestOrder() {
         if(!recover || !orderHost || orderRequested) return false;
@@ -262,7 +263,7 @@ struct Device {
         }
     }
 #endif
-    bool checkBounds() {
+    bool checkBounds(bool* outside=nullptr) {
         if(closed || minimized || maximized || !Utility::GetProgramBounds(token,bounds,view.host?&host:nullptr,
             &popup,&closed,&popupDepth,&minimized,&maximized) || maximized) return false;
         const auto fits=[&](const rect128& r) {
@@ -270,20 +271,28 @@ struct Device {
                 sint64(r.r)-host.l<=view.area.r && sint64(r.b)-host.t<=view.area.b &&
                 r.r<=host.r && r.b<=host.b;
         };
-        if(view.host && (!fits(bounds) || !fits(surface())))
-            throw std::runtime_error("[area] 본창과 팝업 전체가 창틀 안쪽에 들어오도록 배치하세요.");
+        if(view.host && (!fits(bounds) || !fits(surface()))) {
+            if(!outside) throw std::runtime_error(captureMessage("area"));
+            *outside=true;
+            return false;
+        }
         return true;
     }
     Image capture(int mask=0,const Cancel& interrupted={}) {
         uint08s rgb;
         Image im;
+        int outsideReads=0;
         for(int retry=0;;++retry) {
             if(interrupted && interrupted()) throw std::runtime_error(captureMessage("stopped"));
+            // bx261224 A modal can report a temporary rectangle before its first
+            // paint. Never read those pixels. Check both clients again instead.
             chars reason=nullptr;
-            if(!checkBounds()) reason="bounds";
+            bool outside=false;
+            if(!checkBounds(&outside)) reason=outside?"area":"bounds";
 #if BOSS_WINDOWS
             // A read-only observer has no recovery/input hooks. Never restore or raise for inspection.
-            else if((recover || stopRequested) && !prepare(false) && !checkBounds()) reason="bounds";
+            else if((recover || stopRequested) && !prepare(false) && !checkBounds(&outside))
+                reason=outside?"area":"bounds";
 #endif
             else if(Utility::CaptureProgramWindow(token,rgb,im.width,im.height,mask,&reason)) break;
 #if BOSS_WINDOWS
@@ -298,9 +307,12 @@ struct Device {
             const string code=reason?reason:"unavailable";
             const bool moving=code=="bounds" || code=="switch" || code=="covered" || code=="hidden" ||
                 code=="target" || code=="visibility" || code.compare(0,8,"overlay:")==0;
-            if(!recover || !moving || retry>=30) throw std::runtime_error(captureMessage(code));
+            const bool settling=outside || code=="uniform" || code=="copy";
+            outsideReads=outside?outsideReads+1:0;
+            if(!recover || (!moving && !settling) || (outside?outsideReads>=9:retry>=(settling?8:30)))
+                throw std::runtime_error(captureMessage(code));
             // Allow time for a modal to appear or the owner to become enabled again.
-            if(retry==5) recoverOnce();
+            if(moving && retry==5) recoverOnce();
             for(int tick=0;tick<4;++tick) {
                 if(interrupted && interrupted()) throw std::runtime_error(captureMessage("stopped"));
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -312,7 +324,7 @@ struct Device {
         im.rootWidth=bounds.r-bounds.l;
         im.rootHeight=bounds.b-bounds.t;
         if(im.width!=surface().r-surface().l || im.height!=surface().b-surface().t)
-            throw std::runtime_error("[size] 활성 창의 크기가 변경되었습니다.");
+            throw std::runtime_error("[switch] 활성 창의 크기가 변경되었습니다.");
 #endif
         if(im.width<=0 || im.height<=0 || im.width>16384 || im.height>16384 ||
                 sint64(im.width)*im.height*3!=rgb.Count())
@@ -337,8 +349,10 @@ struct Device {
         };
         if(!gate() && Utility::SendProgramGesture(token,kind,a.x,a.y,a.x2,a.y2,stop,&gate,&beforeDown)) return;
         if(held) throw InputRepaired{};
-        // A move may have activated or minimized the target. Never repeat a press or partial drag.
-        if(beforeDown && !cancel() && !prepare(true)) throw InputRepaired{};
+        // Only BeforeDown certifies that there was no press. An owned popup
+        // can switch without a Z-order repair, so validate a new capture first.
+        if(beforeDown && !cancel() && ((view.host && recover) || !prepare(true)))
+            throw InputRepaired{};
 #else
         if(!cancel() && Utility::SendProgramGesture(token,kind,a.x,a.y,a.x2,a.y2,stop,&cancel,&beforeDown)) return;
 #endif
@@ -462,6 +476,7 @@ struct WindowGuides {
     std::condition_variable cleared;
     std::vector<Outline> controls;
     int mapW=0,mapH=0;
+    int rootW=0,rootH=0,rootMask=-1;
     bool mapPopup=false;
     rect128 lastPopup{};
     bool canShow=false,dirty=true;
@@ -671,7 +686,7 @@ struct WindowGuides {
         // briefly remove only the physical layer, never the recognized map.
         while((owner && !captureExcluded) || ringOwner || (pulseMs && (pulseStart<0 || nowMs()-pulseStart<pulseMs))) {
             if(stop()) {reading=false;pulseMs=0;throw std::runtime_error("입력 중지");}
-            if(Monotonic::now()>=end) {reading=false;pulseMs=0;throw std::runtime_error("표시선 해제 지연 · 입력 보류");}
+            if(Monotonic::now()>=end) {reading=false;pulseMs=0;throw std::runtime_error("[switch] 표시선 해제 지연 · 입력 보류");}
             cleared.wait_for(guard,std::chrono::milliseconds(8));
         }
         pulseMs=0;
@@ -755,6 +770,7 @@ struct WindowGuides {
         if(modal!=mapPopup || cw!=mapW || ch!=mapH) controls.clear();
         const bool inside=x>=area.l && y>=area.t && x+w<=area.r && y+h<=area.b &&
             box.r<=frame.r && box.b<=frame.b && cx>=area.l && cy>=area.t && cx+cw<=area.r && cy+ch<=area.b;
+        rootW=w;rootH=h;rootMask=mask;
         extent=dimension(w,h);fit=inside?1:0;
         align=modal?(inside?"팝업 "+dimension(cw,ch):"본창 · 팝업 위치 확인"):alignment(w,h,area,x,y);
         if(check && inside) {
@@ -1246,6 +1262,9 @@ Use exactly one role per action:
 - control: all other enabled in-app controls, including tables, tiles, settings, products,
   keypad, data changes, orders and payment buttons. Do not filter by business function.
 Do not skip an entire screen because a password field, login or transaction is present.
+When a centered dialog dims the app behind it, list only controls on the dialog itself.
+Do not list dimmed menu items, emulator controls or toolbar icons. The client checks
+the dark backdrop locally for a single possible dismissal. Never invent a background button.
 Ignore unrelated OS controls, hidden/covered controls, disabled items, input masks and blank areas.
 Return up to 48 distinct visible actions. Use short Korean names. Never transcribe personal
 data, passwords, IDs, customer names, amounts or times. Never request keyboard input.
@@ -1280,6 +1299,34 @@ struct Runtime final {
 #if BOSS_WINDOWS
     WindowGuides guides;
     PauseEditor editor;
+    // bx261224 The idle frame already knows the exact client size. Look up its v4
+    // profile once per selection, size and mask, off the UI thread. Never open the
+    // program or capture a frame just to populate the two learned totals.
+    std::future<LearningCounts> pendingCounts;
+    int countWidth=0,countHeight=0,countMask=-1;
+    void refreshLearning() {
+        if(scope!="k1qc" || job!=Job::Idle || !target.id || target.isOwn ||
+            guides.fit<0 || guides.rootMask<0 || guides.rootMask>50 || targetClosed) return;
+        const bool same=countWidth==guides.rootW && countHeight==guides.rootH &&
+            countMask==guides.rootMask;
+        if(pendingCounts.valid()) {
+            if(pendingCounts.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
+            const auto result=pendingCounts.get();
+            if(same) {
+                latest.screens=result.screens;
+                latest.buttons=result.buttons;
+            }
+        }
+        if(same) return;
+        const auto width=guides.rootW,height=guides.rootH,mask=guides.rootMask;
+        try {
+            pendingCounts=std::async(std::launch::async,[root=directory(),key=target.path,mask,width,height] {
+                try {return desktopLearning(root,key,mask,width,height);}
+                catch(const std::exception&) {return LearningCounts{};}
+            });
+            countWidth=width;countHeight=height;countMask=mask;
+        } catch(const std::exception&) {} // Optional preview. A run validates its own profile.
+    }
     // Only the worker writes incomingReview. finish() joins it before publishing.
     std::unique_ptr<ReviewCard> incomingReview,review;
     bool reviewShown=false;
@@ -1367,20 +1414,38 @@ struct Runtime final {
     // worker request only brings the next observation forward. Never pin a window.
     sint64 orderFrame=0;
     sint64 probedFrame=0,probedTarget=0,probedPid=0;
-    bool orderAttempted=false,orderBlocked=false;
-    long long nextOrderProbe=0;
+    bool orderBlocked=false;
+    long long nextOrderProbe=0,nextOrderAttempt=0;
+    int orderDelayMs=60;
+    void resetOrderRetry() {
+        orderBlocked=false;
+        nextOrderAttempt=0;
+        orderDelayMs=60;
+    }
     void releaseOrder() {
         orderFrame=0;
         nextOrderProbe=0;
+        resetOrderRetry();
     }
-    void maintainOrder(bool requested=false,sint64 idleFrame=0) {
-        if(orderFrame && (job!=Job::Run || done || cancelled)) releaseOrder();
-        const auto frame=orderFrame?orderFrame:(job==Job::Idle?idleFrame:0);
-        if(!frame || scope!="k1qc" || !target.id || target.isOwn) return;
-        if(frame!=Platform::GetWindowHandle()) {releaseOrder();return;}
+    //bx261224 Only an active exploration or QA run may request foreground.
+    // Idle guide rendering never registers a frame. Pause keeps it for resume.
+    void maintainOrder(bool requested=false) {
+        const auto frame=orderFrame;
+        if(!frame) return;
+        if(job!=Job::Run || done || cancelled || scope!="k1qc" || !target.id ||
+            target.isOwn || frame!=Platform::GetWindowHandle()) {
+            releaseOrder();
+            return;
+        }
+        if(paused) {
+            nextOrderProbe=0;
+            resetOrderRetry();
+            return;
+        }
         if(probedFrame!=frame || probedTarget!=target.id || probedPid!=target.pid) {
             probedFrame=frame;probedTarget=target.id;probedPid=target.pid;
-            orderAttempted=false;nextOrderProbe=0;
+            resetOrderRetry();
+            nextOrderProbe=0;
         }
         const auto now=nowMs();
         if(!requested && now<nextOrderProbe) return;
@@ -1393,21 +1458,23 @@ struct Runtime final {
             return Utility::PrepareProgramWindow(target.id,target.pid,target.path.c_str(),
                 frame,false,&iconic,&above,token);
         };
-        orderBlocked=false;
         if(!probe()) {
-            if(requested && orderFrame && !cancelled && !done) Platform::SetWindowFlash(true);
+            resetOrderRetry();
+            if(requested && !cancelled && !paused && !done) Platform::SetWindowFlash(true);
             return;
         }
-        if(iconic || !above) {orderAttempted=false;return;}
-        if(orderAttempted) {orderBlocked=true;return;}
-        if(orderFrame && (cancelled || done)) return;
-        // Do not confuse a successful API call with successful recovery. If a
-        // topmost popup remains ahead, the frame and both guides must stay behind.
-        Utility::UpdateProgramFrameOrder(frame,target.pid,above,orderAttempted,target.id);
-        if(orderAttempted && probe()) {
-            orderBlocked=!iconic && above;
-            orderAttempted=orderBlocked;
-        }
+        if(iconic || !above) {resetOrderRetry();return;}
+        if(now<nextOrderAttempt || cancelled || paused || done) return;
+
+        // Only the observed Z order counts. A queued wake-up may expedite a probe,
+        // but cannot bypass the retry delay or cause a second mouse gesture.
+        bool attempted=false;
+        Utility::UpdateProgramFrameOrder(frame,target.pid,above,attempted,target.id);
+        if(!attempted) return;
+        if(probe() && (iconic || !above)) {resetOrderRetry();return;}
+        orderBlocked=true;
+        nextOrderAttempt=nowMs()+orderDelayMs;
+        orderDelayMs=std::min(1000,orderDelayMs*2);
     }
     void beginOrder(sint64 frame) {
         if(!frame || scope!="k1qc" || !target.id || job!=Job::Run) return;
@@ -1419,7 +1486,7 @@ struct Runtime final {
     int shownFit=-2,shownCount=-1,shownExcluded=-1;
     int shownRecognized=-1;
     void renderGuides(bool show,double x,double y,double width,double height,int inspect,int mask) {
-        maintainOrder(false,show && job==Job::Idle?Platform::GetWindowHandle():0);
+        if(orderFrame) maintainOrder();
         if(show && target.id && job!=Job::Gesture) {
             const double ratio=Platform::Graphics::GetDevicePixelRatio();
             try {
@@ -1714,14 +1781,17 @@ struct Runtime final {
 #if BOSS_WINDOWS
         const auto owner=recoverPending.load();
         if(orderFrame) maintainOrder(owner && owner==orderFrame);
-        else if(owner && (job==Job::Run || job==Job::Gesture) && !cancelled && !paused && !done &&
-            owner==Platform::GetWindowHandle()) {
+        else if(scope!="k1qc" && owner && (job==Job::Run || job==Job::Gesture) &&
+                !cancelled && !paused && !done && owner==Platform::GetWindowHandle()) {
             Platform::SetWindowFlash(true);
-            if(scope!="k1qc") Platform::SetWindowRaise(true);
+            Platform::SetWindowRaise(true);
         }
         if(owner) recoverPending=0;
 #endif
         Status st;
+#if BOSS_WINDOWS
+        refreshLearning();
+#endif
         string action;
         const bool live=job==Job::Run;
         {
@@ -1882,8 +1952,12 @@ struct Runtime final {
             picker=ScenarioPicker{};
 #endif
         target=selected?*selected:Window{};
+#if BOSS_WINDOWS
+        countWidth=0; // Discard any asynchronous result for a previous selection.
+        releaseOrder();
+#endif
         forgetRemovedRun();
-        if(previous!=program()) {
+        if(!selected || previous!=program()) {
             latest=Status{};last.clear();seconds=0;
             if(listing==2) {reports.clear();listing=-1;}
         }
@@ -1952,7 +2026,17 @@ struct Runtime final {
         cfg.app=target.exe;
         cfg.root=storage(program());
         seconds=cfg.seconds;speed=cfg.speed;automatic=cfg.automatic;
-        latest=Status{};last.clear();message.clear();
+        // Keep the learned totals visible while the first capture and restore
+        // are pending. The new session always starts with zero input and changes.
+        Status initial;
+        if(scope=="k1qc" && !cfg.observeOnly && cfg.mode!="learn") {
+            initial.screens=latest.screens;
+            initial.buttons=latest.buttons;
+        }
+        latest=std::move(initial);last.clear();message.clear();
+#if BOSS_WINDOWS
+        countWidth=0;
+#endif
         sint64 owner=view.host;
 #if BOSS_WINDOWS
         if(!owner) owner=Platform::GetWindowHandle();
@@ -2011,7 +2095,15 @@ struct Runtime final {
             hooks.speed=[this]{return speed.load();};
             hooks.automatic=[this]{return automatic.load();};
             hooks.setSpeed=[this](double v){speed=v;};
-            hooks.publish=[this](const Status& status){std::lock_guard<std::mutex> guard(lock);latest=status;};
+            hooks.publish=[this](const Status& status){
+                std::lock_guard<std::mutex> guard(lock);
+                const int screens=latest.screens,buttons=latest.buttons;
+                latest=status;
+                if(scope=="k1qc" && !status.screens) {
+                    latest.screens=screens;
+                    latest.buttons=buttons;
+                }
+            };
             const Cancel interrupted=[this]{return stopping() || paused.load();};
 #if BOSS_WINDOWS
             hooks.outline=[&](const std::vector<Outline>& items){
