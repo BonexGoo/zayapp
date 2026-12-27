@@ -59,6 +59,9 @@ namespace BOSS
             // 파일형 이미지 로딩시도
             String Path = (main_only? gMainAtlasDir : gAtlasDir) + name;
             Exist = mImage->SetName(Path.Replace('.', '/')).Load(gAssetPath);
+            // 사이트의 실제 파일 로드에 성공한 경우에만 준비한다. 캐시 재사용과 대체 이미지는 제외한다.
+            if(Exist && !main_only && !String::Compare(name, strpair("icon.")))
+                Platform::Utility::PrepareShortcutIcon(Path + ".png");
             if(!Exist && !main_only)
             {
                 Path = gMainAtlasDir + name;

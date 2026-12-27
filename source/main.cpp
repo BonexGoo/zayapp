@@ -4,6 +4,9 @@
 #include <platform/boss_platform.hpp>
 #include <service/boss_zay.hpp>
 
+#if BOSS_WINDOWS
+    extern bool InitZayAppProtocol();
+#endif
 extern String gLastLocale;
 extern sint32 gMinWindowWidth;
 extern sint32 gMinWindowHeight;
@@ -14,6 +17,11 @@ bool PlatformInit()
     #if BOSS_GENERATE_ASSET
         if(Asset::RebuildForEmbedded())
             return false;
+    #endif
+
+    #if BOSS_WINDOWS
+        // 잘못된 외부 실행 요청으로 저장된 마지막 사이트가 열리는 것을 막는다.
+        if(!InitZayAppProtocol()) return false;
     #endif
 
     // 기존 assets-rem의 메인 설정을 새 경로로 한 번만 이관 (기존 파일은 보존)
@@ -70,7 +78,7 @@ bool PlatformInit()
     // 윈도우 설정
     Platform::InitForMDI(true);
     Platform::SetViewCreator(ZayView::Creator);
-    Platform::SetWindowName("ZayApp");
+    // 창을 표시하기 전, ZayAppView의 CT_Create에서 실제 실행 대상의 제목과 아이콘을 정한다.
     Platform::SetWindowView("ZayAppView");
     return true;
 }

@@ -13,6 +13,154 @@ String gLastLocale;
 sint32 gMinWindowWidth {600};
 sint32 gMinWindowHeight {600};
 
+namespace
+{
+    // 메인 창은 하나이며 DOM과 같은 UI 스레드에서 갱신한다.
+    // Deck을 다시 열면 같은 인덱스/앱 ID라도 아이콘의 출처가 달라질 수 있다.
+    struct AppWindowIdentity
+    {
+        sint32 mFocus {-1};
+        String mId, mAppName, mTitleKey, mProjectKey;
+        String mCustomTitle, mProject, mLastTitle;
+        String mMissingIcon;
+        void Invalidate() {mLastTitle.Empty(); mMissingIcon.Empty();}
+        void Sync();
+        void SyncFocus(sint32 focus);
+    };
+
+    AppWindowIdentity& AppWindow()
+    {
+        return *BOSS_STORAGE(AppWindowIdentity);
+    }
+}
+
+#if BOSS_WINDOWS
+namespace
+{
+    // zayapp://open/v1/<요청 ID>/<확인값>/<현재 페이지 전체의 Base64URL>
+    // URL의 대소문자, 이미 이스케이프된 값, 쿼리와 프래그먼트를 그대로 보존한다.
+    struct WebLaunch
+    {
+        String mPage, mElement, mValue, mSite, mApp;
+        bool mOpening {false};
+        bool mPending {false};
+        bool mRendered {false};
+
+        static bool DecodePage(const std::string& text, std::string& page)
+        {
+            if(text.empty() || text.size() > 21846 || text.size() % 4 == 1) return false;
+            const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            unsigned bits = 0, count = 0;
+            for(char c : text)
+            {
+                const auto digit = alphabet.find(c);
+                if(digit == std::string::npos) return false;
+                bits = (bits << 6) | unsigned(digit);
+                count += 6;
+                if(count < 8) continue;
+                count -= 8;
+                const auto byte = (bits >> count) & 255;
+                if(byte <= 32 || byte >= 127 || byte == '"' || byte == '\\') return false;
+                page.push_back(char(byte));
+            }
+            return (bits & ((1u << count) - 1)) == 0;
+        }
+
+        static bool DecodeQuery(const std::string& text, String& result)
+        {
+            // FromUrlString은 '+'와 %HH를 한 번만 복원한다. 불완전한 이스케이프는 먼저 거른다.
+            for(size_t i = 0; i < text.size(); ++i)
+            if(text[i] == '%')
+            {
+                if(i + 2 >= text.size() || text.find_first_not_of("0123456789abcdefABCDEF", i + 1) < i + 3
+                    || text[i + 1] == '0' || text[i + 1] == '1'
+                    || (text[i + 1] == '7' && (text[i + 2] == 'F' || text[i + 2] == 'f'))) return false;
+                i += 2;
+            }
+            result = String::FromUrlString(text.c_str());
+            return true;
+        }
+
+        bool Read(chars argument)
+        {
+            const std::string link(argument? argument : "");
+            if(link.size() <= 74 || link.compare(0, 8, "open/v1/") || link[40] != '/' || link[73] != '/') return false;
+            const auto id = link.substr(8, 32), value = link.substr(41, 32);
+            if(id == value || (id + value).find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+            std::string page;
+            if(!DecodePage(link.substr(74), page)) return false;
+            if(page.compare(0, 8, "https://") && page.compare(0, 7, "http://")) return false;
+            const auto host = page.find("//") + 2, path = page.find('/', host);
+            if(path == std::string::npos) return false;
+            const auto name = page.substr(host, path - host);
+            if(name != "zayapphome.com" && name != "www.zayapphome.com") return false;
+
+            // URLSearchParams.get과 동일하게 첫 값만 쓴다. # 이후와 중첩 URL은 다시 해석하지 않는다.
+            const auto address = page.substr(0, page.find('#'));
+            const auto query = address.find('?');
+            bool hasSite = false, hasApp = false;
+            if(query != std::string::npos)
+            for(size_t begin = query + 1; begin < address.size();)
+            {
+                const auto end = address.find('&', begin);
+                const auto item = address.substr(begin, end - begin);
+                const auto eq = item.find('=');
+                String key;
+                if(!DecodeQuery(item.substr(0, eq), key)) return false;
+                const auto data = (eq == std::string::npos)? std::string() : item.substr(eq + 1);
+                if(key == "url" && !hasSite)
+                {
+                    if(!DecodeQuery(data, mSite)) return false;
+                    hasSite = true;
+                }
+                else if(key == "app" && !hasApp)
+                {
+                    if(!DecodeQuery(data, mApp)) return false;
+                    hasApp = true;
+                }
+                if(end == std::string::npos) break;
+                begin = end + 1;
+            }
+            mSite = mSite.Trim();
+            if(!mSite.Length())
+            {
+                // WASM에서 url 생략 시의 new URL('./', location.href)와 같은 디렉터리.
+                const auto folder = address.substr(0, query);
+                mSite = folder.substr(0, folder.rfind('/') + 1).c_str();
+            }
+            const std::string site((chars) mSite), app((chars) mApp);
+            if(site.compare(0, 8, "https://") && site.compare(0, 7, "http://")) return false;
+            const auto first = site.find("//") + 2;
+            const auto authority = site.substr(first, site.find_first_of("/?#", first) - first);
+            if(authority.empty() || authority.find('@') != std::string::npos || site.find_first_of("\\\" ") != std::string::npos) return false;
+            if(app.size() > 128 || app.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+                return false;
+            mPage = page.c_str();
+            mElement = ("zayapp_ack_" + id).c_str();
+            mValue = value.c_str();
+            mOpening = true;
+            return true;
+        }
+    };
+
+    WebLaunch& WebLink()
+    {
+        return *BOSS_STORAGE(WebLaunch);
+    }
+}
+
+bool InitZayAppProtocol()
+{
+    if(!String::Compare(Platform::Utility::GetArgument(1), "{urlschema:zayapp}"))
+        return WebLink().Read(Platform::Utility::GetArgumentForUrlSchema("zayapp"));
+
+    // 일반 실행은 등록 실패와 관계없이 진행한다. 경로나 등록 형식이 바뀐 경우에만 다시 쓴다.
+    if(!Platform::Utility::BindUrlSchema("zayapp", Platform::Utility::GetProgramPath()))
+        BOSS_TRACE("[ZayApp] Failed to register the URL protocol.");
+    return true;
+}
+#endif
+
 ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
 {
     const uint64 CurMsec = Platform::Utility::CurrentTimeMsec();
@@ -198,6 +346,8 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
                 }
             }
         }
+        // 최소화되어 그리기가 생략되는 동안에도 앱의 제목 변경을 반영한다.
+        AppWindow().Sync();
         const uint64 TickEndMsec = Platform::Utility::CurrentTimeMsec();
         ZayWidgetDOM::SetValue("program.time.tick", String::FromInteger(sint64(TickEndMsec - TickBeginMsec)));
     }
@@ -209,6 +359,8 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
         m->UpdateModifiedDoms();
         m->InitWidget(&m->mMainWidget, "main");
         m->mMainWidget.Reload("main/widget/main.zay");
+        // initappdeck()이 끝난 상태. 시작 시 홈을 거치지 않고 단독 앱을 바로 적용한다.
+        AppWindow().Sync();
         m->mMainWidget.UpdateAtlas(R::PrintUpdatedAtlas(true));
         Platform::File::EnumStorage();
         m->UpdateChannelList();
@@ -493,9 +645,26 @@ ZAY_VIEW_API OnGesture(GestureType type, sint32 x, sint32 y)
 ZAY_VIEW_API OnRender(ZayPanel& panel)
 {
     m->mNativeState->painting = true;
-    m->mMainWidget.Render(panel);
+    #if BOSS_WINDOWS
+        auto& Link = WebLink();
+        Link.mRendered = false;
+        const bool Rendered = m->mMainWidget.Render(panel);
+    #else
+        m->mMainWidget.Render(panel);
+    #endif
     m->mNativeState->painting = false;
     m->mNativeState->paintKey = {};
+    // 첫 렌더에서 복원한 프로젝트도 같은 프레임에 반영한다.
+    AppWindow().Sync();
+    #if BOSS_WINDOWS
+        // 전체모드는 홈, 단독모드는 요청한 서브위젯을 실제 그린 경우 한 번만 알린다.
+        if(Link.mPending && Rendered && AppWindow().mId == Link.mApp && (!Link.mApp.Length() || Link.mRendered))
+        {
+            Link.mPending = false;
+            Platform::Utility::SendWebLaunchAck(Link.mPage, Link.mElement, Link.mValue);
+            Link.mValue.Empty();
+        }
+    #endif
     #if !BOSS_NEED_FULLSCREEN
         if(!m->IsFullScreen())
             m->RenderWindowOutline(panel);
@@ -948,6 +1117,89 @@ static String AppShortcutIcon(const String& id)
     return "image/icon/" + id + ".png";
 }
 
+// 앱은 기존 setvalue GLUE로 자기 DOM의 window.title에 완성된 제목을 쓸 수 있다.
+// 완성된 제목이 없으면 live.project(GenZay 등)와 Deck의 앱 이름을 사용한다.
+static String WindowText(const String& key)
+{
+    if(!ZayWidgetDOM::ExistVariable(key)) return String();
+    return ZayWidgetDOM::GetValue(key).ToText();
+}
+
+static String WindowLine(const String& value)
+{
+    String text = value.Trim();
+    return text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+}
+
+void AppWindowIdentity::Sync()
+{
+    SyncFocus(ZayWidgetDOM::ExistVariable("deck.focus")?
+        ZayWidgetDOM::GetValue("deck.focus").ToInteger() : -1);
+}
+
+void AppWindowIdentity::SyncFocus(sint32 focus)
+{
+    if(focus < 0 || focus >= ZayWidgetDOM::GetValue("deck.list.count").ToInteger())
+        focus = -1;
+    const bool changed = (focus != mFocus || !mLastTitle.Length());
+    if(changed)
+    {
+        mFocus = focus;
+        mMissingIcon.Empty();
+        mId = (focus < 0)? String() : WindowText(String::Format("deck.list.%d.dom", focus)).Trim();
+        // 외부 Deck을 로드한 다음 DOM이 수정되어도 리소스 경로를 벗어나지 않는다.
+        if(mId.Find(0, "/") >= 0 || mId.Find(0, "\\") >= 0 || mId.Find(0, "..") >= 0)
+            mId.Empty();
+        if(mId.Length())
+        {
+            mAppName = WindowLine(WindowText(String::Format("deck.list.%d.title", focus)));
+            if(!mAppName.Length()) mAppName = mId;
+            mTitleKey = mId + ".window.title";
+            mProjectKey = mId + ".live.project";
+        }
+        else mAppName = "ZayApp";
+    }
+    if(!changed && !mId.Length()) return;
+
+    String title;
+    if(mId.Length())
+    {
+        // 틱과 렌더가 연이어 실행돼도 값이 그대로라면 문자열을 다시 조합하지 않는다.
+        const String custom = WindowText(mTitleKey);
+        const String project = WindowText(mProjectKey);
+        if(!changed && custom == mCustomTitle && project == mProject) return;
+        mCustomTitle = custom;
+        mProject = project;
+        title = WindowLine(custom);
+        if(!title.Length())
+        {
+            const String subject = WindowLine(project);
+            if(subject.Length()) title = subject + " - " + mAppName;
+        }
+    }
+    if(!title.Length()) title = mAppName;
+    if(!changed && mLastTitle == title) return;
+    mLastTitle = title;
+    // nullptr은 제목만 변경하고, 빈 경로는 실행 파일의 원래 아이콘으로 복귀한다.
+    if(!changed) Platform::SetWindowIdentity(title, nullptr);
+    else if(mId.Length())
+    {
+        // 목록과 주소창이 쓰는 사이트 리소스를 그대로 사용한다. 단독 실행도 같은 키로 로드한다.
+        const String key = "icon." + mId;
+        const R icon(key, false);
+        if(const auto bitmap = icon.exist()? icon->GetBitmap() : nullptr)
+            Platform::SetWindowIdentity(title, AppShortcutIcon(mId), bitmap);
+        else
+        {
+            // 로드 실패 시 noimg.png나 이전 앱의 아이콘을 사용하지 않는다.
+            mMissingIcon = key;
+            Platform::SetWindowIdentity(title, "");
+            BOSS_TRACE("[WindowIcon] Resource unavailable: %s", (chars) key);
+        }
+    }
+    else Platform::SetWindowIdentity(title, "");
+}
+
 static String CompleteAppSiteAddress(const String& address)
 {
     String Url=address.Trim();
@@ -980,6 +1232,15 @@ void ZayAppData::InitAppDeck()
     // 실행 인자의 사이트를 먼저 열고 그 Deck에서만 앱을 선택한다.
     ZayWidgetDOM::RemoveVariables("settings.app_url_remote");
     String Url=Platform::Utility::GetLaunchParameter("url").Trim();
+    String Id=Platform::Utility::GetLaunchParameter("app");
+    #if BOSS_WINDOWS
+        auto& Link = WebLink();
+        if(Link.mOpening)
+        {
+            Url = Link.mSite;
+            Id = Link.mApp;
+        }
+    #endif
     if(!Url.Length())
     {
         #if BOSS_WASM
@@ -991,15 +1252,16 @@ void ZayAppData::InitAppDeck()
         #endif
     }
     const bool Opened=SetAppUrl(Url);
-    const String Id=Platform::Utility::GetLaunchParameter("app");
     const sint32 Index=Opened? FindAppIndex(Id) : -1;
+    #if BOSS_WINDOWS
+        Link.mPending = Link.mOpening && Opened && (!Id.Length() || Index >= 0);
+        Link.mOpening = false;
+    #endif
     ZayWidgetDOM::SetValue("deck.focus",String::FromInteger(Index));
     ZayWidgetDOM::SetValue("program.standalone",Index>=0?"1":"0");
     if(Opened && Id.Length() && Index<0)
         ZayWidgetDOM::SetValue("program.appurl_error","'app_not_found'");
-    #if BOSS_WASM
-        if(Index>=0) Platform::Utility::SetWebAppIdentity(AppShortcutTitle(Index,Id),AppShortcutIcon(Id));
-    #endif
+    AppWindow().Sync();
 }
 
 void ZayAppData::PrepareGlueHost()
@@ -1088,7 +1350,12 @@ void ZayAppData::PrepareGlueHost()
         [this]()->void { InitAppDeck(); });
 
     mGlueHost.Bind<bool(const String&)>("app.set_url",
-        [this](const String& url)->bool { return SetAppUrl(url); });
+        [this](const String& url)->bool
+        {
+            const bool opened = SetAppUrl(url);
+            AppWindow().Sync();
+            return opened;
+        });
 
     mGlueHost.Bind<sint32(const String&, const String&)>("app.create_shortcut",
         [](const String& appId, const String& url)->sint32 { return CreateAppShortcut(appId, url); });
@@ -1320,6 +1587,10 @@ void ZayAppData::PrepareGlueHost()
 // unrelated remote sites must not give scripts access to other applications.
 static bool HasWindowAutomation(const String& viewname)
 {
+    #if BOSS_WINDOWS
+        // 외부 웹 링크로 실행한 앱에는 로컬 자동화 권한을 부여하지 않는다.
+        if(WebLink().mPage.Length()) return false;
+    #endif
     const chars origin = Asset::GetWebFilesUrl();
     if(!origin || !*origin) return true;
     std::string url(origin);
@@ -1353,15 +1624,25 @@ static bool HasWindowAutomation(const String& viewname)
     #endif
 }
 
+static const Image* WidgetImage(chars name, bool main)
+{
+    const bool SiteIcon = !String::Compare(name, strpair("icon."));
+    const R image(name, main && !SiteIcon);
+    // 실패했던 아이콘을 실제로 얻은 경우에만 렌더 끝의 Sync에서 현재 포커스를 다시 확인한다.
+    if(SiteIcon && image.exist() && image->GetBitmap())
+    {
+        auto& window = AppWindow();
+        if(window.mMissingIcon == name) window.Invalidate();
+    }
+    return &((const Image&) image);
+}
+
 void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
 {
     PrepareGlueHost();
 
-    auto MainResource = [](chars name)->const Image* {
-        const bool SiteIcon = String(name).Left(5) == "icon.";
-        return &((const Image&) R(name,!SiteIcon));
-    };
-    auto AppResource = [](chars name)->const Image* {return &((const Image&) R(name));};
+    auto MainResource = [](chars name)->const Image* {return WidgetImage(name, true);};
+    auto AppResource = [](chars name)->const Image* {return WidgetImage(name, false);};
     auto& NewZayson = widget->Init(viewname, nullptr, (viewname == "main")? +MainResource : +AppResource);
 
     // Only the names are static. Each widget (including reinitialized widgets)
@@ -1476,6 +1757,10 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
                         if(NeedEntry) // 위젯의 첫진입/재진입시 entry게이트를 호출
                             CurSubWidget->JumpCallDirectly("entry", params.UIName(), nullptr);
                         HasRender = CurSubWidget->Render(panel);
+                        #if BOSS_WINDOWS
+                            if(HasRender && WebLink().mPending && ProjCode == WebLink().mApp)
+                                WebLink().mRendered = true;
+                        #endif
                     }
                     else
                     {
@@ -1669,6 +1954,10 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
 // The main widget owns the site selection. Do not destroy the executing subwidget.
 void ZayAppData::ClearSiteState()
 {
+    #if BOSS_WINDOWS
+        WebLink().mPending = false;
+    #endif
+    AppWindow().Invalidate();
     clearCapture();
     mSubWidgets.Reset();
     // Disconnect script references before destroying project state.
@@ -1756,12 +2045,22 @@ bool ZayAppData::SetAppUrl(const String& url)
     const Context Deck(ST_Json, SO_NeedCopy, DeckText);
     ZayWidgetDOM::RemoveVariables("deck."); ZayWidgetDOM::SetJson(Deck,"deck.");
     ZayWidgetDOM::SetValue("deck.focus","-1");
+    // 사이트를 열 때마다 deck 변수가 새로 만들어진다. 필터에서는 저장 직전의 새 값을 사용한다.
+    ZayWidgetDOM::SetVariableFilter("deck.focus", [](const String&, const SolverValue& value, float)->bool
+    {
+        AppWindow().SyncFocus(value.ToInteger());
+        return true;
+    });
     ZayWidgetDOM::SetValue("program.standalone","0");
     ZayWidgetDOM::SetValue("program.remote_site","1");
     const String Url=Asset::GetWebFilesUrl();
     String Literal=Url; Literal.Replace("\\","\\\\"); Literal.Replace("'","\\'");
     ZayWidgetDOM::SetValue("program.app_url", '\''+Literal+'\'');
     //bx261217: 임시 실행 창에서는 기본 사이트 주소를 저장하지 않는다.
+    #if BOSS_WINDOWS
+        // 웹 링크로 처음 연 사이트는 사용자가 지정한 기본 사이트를 덮어쓰지 않는다.
+        if(!WebLink().mOpening)
+    #endif
     if(Platform::Utility::GetLaunchParameter("preview") != "1")
     {
         ZayWidgetDOM::SetValue("settings.app_url", '\''+Literal+'\'');

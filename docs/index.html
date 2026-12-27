@@ -309,6 +309,172 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
       </section>
     </footer>
 
+    <script id="zayapp-pc-launch">
+      // ZayApp Windows 연동. Qt 로더와 WASM 실행 순서는 그대로 유지한다.
+      (() => {
+        'use strict';
+
+        const platform = navigator.userAgentData?.platform || navigator.platform;
+        if (window !== window.top || !/^Win/i.test(platform) ||
+            !/^https?:$/.test(location.protocol) || !/^(www\.)?zayapphome\.com$/.test(location.hostname) ||
+            location.port || document.getElementById('zayapp-link-style')) return;
+
+        window.__bossWebPaused = false;
+        const style = document.createElement('style');
+        style.id = 'zayapp-link-style';
+        style.textContent = `
+          /* Windows UI Automation이 접근할 수 있는 실제 편집 요소가 필요하다. */
+          .zayapp-ack {
+            position:fixed; left:0; bottom:0; z-index:10001; box-sizing:border-box;
+            width:4px; height:4px; padding:0; margin:0; border:0; pointer-events:none;
+            background:transparent; color:transparent; caret-color:transparent; outline:none;
+          }
+          #zayapp-open-pc {
+            margin-left:9px; border:0; border-left:1px solid #ccd5e7; padding:0 0 0 9px;
+            color:#2c50ba; background:transparent; font:inherit; font-size:12px;
+            vertical-align:baseline; cursor:pointer;
+          }
+          #zayapp-open-pc:hover { text-decoration:underline; }
+          #zayapp-open-pc:focus-visible { outline:2px solid #365bce; outline-offset:2px; }
+          #zayapp-pc-dialog {
+            position:fixed; inset:0; width:100%; max-width:none; height:100%; max-height:none;
+            box-sizing:border-box; border:0; margin:0; padding:24px; background:#fff; color:#16213b;
+            font-family:Pretendard,"Noto Sans KR","Malgun Gothic",system-ui,sans-serif;
+            text-align:center; overflow:auto; word-break:keep-all;
+          }
+          #zayapp-pc-dialog[open] { display:flex; }
+          #zayapp-pc-dialog::backdrop { background:#fff; }
+          #zayapp-pc-dialog section { margin:auto; }
+          #zayapp-pc-dialog svg { display:block; margin:0 auto; color:#365bce; }
+          #zayapp-pc-title {
+            margin:20px 0 26px; font-size:clamp(20px,3.5vw,27px); font-weight:700;
+            line-height:1.45; letter-spacing:-.045em; text-wrap:balance;
+          }
+          #zayapp-pc-dialog button {
+            border:0; border-radius:10px; min-height:48px; padding:12px 25px;
+            background:#365bce; color:#fff; box-shadow:0 4px 12px #25459a1f;
+            font:inherit; font-size:16px; font-weight:650; letter-spacing:-.02em; cursor:pointer;
+          }
+          #zayapp-pc-dialog button:hover { background:#2548af; }
+          #zayapp-pc-dialog button:focus-visible { outline:3px solid #98aff7; outline-offset:4px; }
+          @media (orientation: landscape) and (max-width: 480px) {
+            #pc-download-title { font-size:11px; }
+            #zayapp-open-pc { margin-left:4px; padding-left:4px; font-size:11px; }
+          }
+        `;
+        document.head.append(style);
+
+        function setPaused(paused) {
+          // WASM 초기화보다 먼저 도착한 응답도 놓치지 않는다.
+          window.__bossWebPaused = paused;
+          window.dispatchEvent(new CustomEvent('boss-web-pause', { detail: paused }));
+        }
+
+        function showPcDialog() {
+          const dialog = document.createElement('dialog');
+          dialog.id = 'zayapp-pc-dialog';
+          dialog.lang = 'ko';
+          dialog.setAttribute('aria-labelledby', 'zayapp-pc-title');
+          dialog.innerHTML = `
+            <section>
+              <svg aria-hidden="true" width="76" height="76" viewBox="0 0 76 76" fill="none">
+                <circle cx="38" cy="38" r="38" fill="#eef3ff"/>
+                <g stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="16" y="20" width="44" height="31" rx="5" fill="white"/>
+                  <path d="M38 51v7m-9 0h18M29 35l6 6 12-12"/>
+                </g>
+              </svg>
+              <h1 id="zayapp-pc-title">제이앱 PC 버전을 실행하였습니다.</h1>
+              <button type="button">웹버전도 계속 실행</button>
+            </section>`;
+          const screen = document.getElementById('screen');
+          const wasInert = screen?.inert;
+          document.body.append(dialog);
+          try { dialog.showModal(); }
+          catch { dialog.remove(); return; } // 안내가 불가능하면 웹 실행을 유지한다.
+          if (screen) screen.inert = true;
+          dialog.addEventListener('cancel', e => e.preventDefault());
+          dialog.querySelector('button').addEventListener('click', () => {
+            if (screen) screen.inert = wasInert;
+            dialog.close();
+            dialog.remove();
+            setPaused(false);
+          }, { once: true });
+          setPaused(true);
+        }
+
+        function randomId() {
+          return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+
+        let pending;
+        let requested = false;
+        function launch() {
+          if (window.__bossWebPaused) return;
+          const url = location.href;
+          const page = new URL(url);
+          if (page.username || page.password) return;
+          const data = new TextEncoder().encode(url);
+          if (data.length > 16384) return;
+          const payload = btoa(String.fromCharCode(...data))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          const id = randomId();
+          const proof = randomId();
+
+          // 재시도 시 이전 요청은 폐기한다. 다른 탭이나 과거 요청의 응답은 무시한다.
+          pending?.remove();
+          const input = document.createElement('input');
+          pending = input;
+          input.type = 'text';
+          input.id = 'zayapp_ack_' + id;
+          input.className = 'zayapp-ack';
+          input.tabIndex = -1;
+          input.autocomplete = 'off';
+          input.spellcheck = false;
+          input.setAttribute('aria-label', '제이앱 PC 실행 확인');
+          function acknowledge() {
+            if (pending !== input || !input.isConnected || input.value !== proof || location.href !== url) return;
+            pending = null;
+            input.remove();
+            showPcDialog();
+          }
+          input.addEventListener('input', acknowledge);
+          input.addEventListener('change', acknowledge);
+          document.body.append(input);
+
+          const link = document.createElement('a');
+          link.href = 'zayapp://open/v1/' + id + '/' + proof + '/' + payload;
+          requested = true;
+          try { link.click(); }
+          catch { /* 브라우저 정책으로 차단되어도 WASM은 계속 실행한다. */ }
+        }
+
+        // 브라우저가 자동 호출을 막은 경우 사용자가 직접 다시 시도할 수 있다.
+        const title = document.getElementById('pc-download-title');
+        if (title) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.id = 'zayapp-open-pc';
+          button.lang = 'ko';
+          button.textContent = 'PC로 열기 ↗';
+          button.addEventListener('click', launch);
+          title.append(button);
+        }
+
+        function autoLaunch() {
+          if (document.visibilityState !== 'visible') return;
+          document.removeEventListener('visibilitychange', autoLaunch);
+          if (!requested) launch();
+        }
+        if (document.readyState === 'complete') autoLaunch();
+        else window.addEventListener('load', () => {
+          document.addEventListener('visibilitychange', autoLaunch);
+          autoLaunch();
+        }, { once: true });
+      })();
+    </script>
+
     <script>
       // Runtime AppSite: resolve the newest *published stable* GitHub Release.
       // The release asset URL comes from GitHub itself, so changing ZIP filenames

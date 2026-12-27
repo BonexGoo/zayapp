@@ -181,16 +181,27 @@ android{
     ASSETS_ANDROID.files = $$PWD/../assets/*
     ASSETS_ANDROID.path = /assets
     INSTALLS += ASSETS_ANDROID
-    ANDROID_PACKAGE_SOURCE_DIR = $$PWD/../common/android
-
-    #bx261221 ZayApp owns the manifest. Package the shared Android implementation.
     DEFINES += BOSS_ENABLE_WINDOW_AUTOMATION
+
+    #bx261227 androiddeployqt는 출력 폴더의 res와 src를 정리한 뒤 패키지 원본을 복사한다.
+    # 앱의 Manifest와 Boss2D의 공용 파일을 빌드 폴더에 함께 준비한다.
+    ANDROID_PACKAGE_SOURCE_DIR = $$OUT_PWD/zayapp-android-package
     WINDOW_PLATFORM = $$clean_path($$PWD/../../Boss2D/platform/android)
-    WINDOW_JAVA.files = $$WINDOW_PLATFORM/src/org/boss2d/platform/WindowAccess.java
-    WINDOW_JAVA.path = /src/org/boss2d/platform
-    WINDOW_XML.files = $$WINDOW_PLATFORM/res/xml/window_access.xml
-    WINDOW_XML.path = /res/xml
-    WINDOW_VALUES.files = $$WINDOW_PLATFORM/res/values/window_access.xml
-    WINDOW_VALUES.path = /res/values
-    INSTALLS += WINDOW_JAVA WINDOW_XML WINDOW_VALUES
+    WINDOW_FILES = src/org/boss2d/platform/WindowAccess.java \
+                   res/xml/window_access.xml \
+                   res/values/window_access.xml
+
+    # 이전 빌드에서만 사용하던 파일이 남지 않도록 전용 임시 폴더만 다시 만든다.
+    ZAY_PACKAGE_DIR = $$shell_quote($$shell_path($$ANDROID_PACKAGE_SOURCE_DIR))
+    ZAY_PACKAGE.CONFIG = no_path
+    ZAY_PACKAGE.extra = $$QMAKE_DEL_TREE $$ZAY_PACKAGE_DIR
+    isEmpty(QMAKE_SH): ZAY_PACKAGE.extra = if exist $$ZAY_PACKAGE_DIR $$ZAY_PACKAGE.extra
+    ZAY_PACKAGE.extra += $$escape_expand(\\n\\t) $(QINSTALL) \
+        $$shell_quote($$shell_path($$PWD/../common/android)) $$ZAY_PACKAGE_DIR
+    for(file, WINDOW_FILES) {
+        ZAY_PACKAGE.extra += $$escape_expand(\\n\\t) $(QINSTALL) \
+            $$shell_quote($$shell_path($$WINDOW_PLATFORM/$$file)) \
+            $$shell_quote($$shell_path($$ANDROID_PACKAGE_SOURCE_DIR/$$file))
+    }
+    INSTALLS += ZAY_PACKAGE
 }
