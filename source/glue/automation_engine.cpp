@@ -307,7 +307,8 @@ inline void eventRow(std::ostream& out, const Json& e) {
         key == "app_restored" ? "본창 복원" : key == "switch_wait" ? "화면 전환 대기" :
         key == "qa_start" ? "시나리오 시작" : key == "qa_match" ? "기대 화면 일치" :
         key == "qa_failed" ? "시나리오 오류" : key == "qa_stop" ? "시나리오 중단" :
-        key == "capture_failed" ? "캡처 저장 실패" :
+        key == "capture" ? "캡처 경로" : key == "capture_failed" ? "캡처 저장 실패" :
+        key == "uniform_frame" ? "단색 캡처" : key == "profile_copy" ? "학습 자료 이전" :
         key == "mismatch" ? "화면 불일치" : key == "error" ? "오류" : key == "analysis" ? "화면 분석" :
         key == "recheck" ? "재분석" : key == "branch" ? "경로 변경" : key == "resume" ? "탐색 재개" :
         key == "manual_block" ? "누름 금지 지정" :
@@ -361,7 +362,8 @@ inline string render(const Json& data) {
     const auto& edges = rows(data, "edges");
     const auto& events = rows(data, "events");
     const auto shown = (std::min)(events.size(), size_t(200));
-    const auto app = text(data, "app", "대상 미지정");
+    const auto exe = text(data, "app", "대상 미지정");
+    const auto app = field(data,"systemMouse")==true ? text(data,"program",exe.c_str()) : exe;
     const auto state = text(data, "state", "—"), mode = text(data, "mode");
     const auto stateName = state == "done" ? "완료" : state == "stopped" ? "중지" :
         state == "error" ? "오류" : state == "paused" ? "일시정지" : state == "running" ? "실행 중" : state;
@@ -413,6 +415,20 @@ inline string render(const Json& data) {
         return "<span class='index'>" + id + "</span>" + names[id];
     };
     out << "</div>";
+    const auto& trace=field(data,"capture");
+    if (desktop && trace.is_object()) {
+        out << "<section><h2>창과 캡처 정보</h2><p class='dim'>" << text(trace,"title","제목 없음")
+            << " · " << exe << " · 마지막 캡처 경로 <b>" << text(trace,"method","미확인")
+            << "</b> · " << count(number(trace,"width")) << " × " << count(number(trace,"height"))
+            << " px · 상단 가림 " << count(number(data,"mask")) << "%</p>"
+            << "<div class='panel empty'>K1QC PID " << text(trace,"hostPid") << " / HWND " << text(trace,"hostHwnd")
+            << " &nbsp;·&nbsp; 대상 PID " << text(trace,"targetPid") << " / HWND " << text(trace,"targetHwnd")
+            << "<br>마지막 캡처 HWND " << text(trace,"surfaceHwnd","—")
+            << " &nbsp;·&nbsp; 마지막 입력 HWND " << text(trace,"lastInputHwnd","—");
+        if (field(trace,"uniformFile")=="capture_uniform.png")
+            out << "<br><a href='capture_uniform.png'>가림을 적용한 첫 단색 캡처 보기</a>";
+        out << "</div></section>";
+    }
     const auto& trials=rows(data,"scenarios");
     if (!trials.empty()) {
         out << "<section><h2>선택한 QA 시나리오 <span class='count'>" << trials.size()
@@ -499,6 +515,7 @@ inline std::string report(const nlohmann::json& data) {
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <fstream>
@@ -662,6 +679,35 @@ std::string programName(const std::string& path, bool desktop) {
     if (desktop && name.size() >= 4 && programKey(name.substr(name.size()-4), true) == ".exe")
         name.resize(name.size()-4);
     return validName(name) ? name : std::string();
+}
+
+// bx261228 Keep the physical executable path out of portable profile identities.
+// programName() removes the final extension exactly once, including for names like a.exe.exe.
+std::string desktopLearningKey(const std::string& path, const std::string& title) {
+    const auto exe=programName(path,true);
+    require(!exe.empty(),"대상 실행 파일 이름을 확인하세요.");
+    auto label=title;
+    for (auto& c : label) {
+        const auto b=static_cast<unsigned char>(c);
+        if (b<32 || b==127 || std::strchr("/\\:*?\"<>|",c)) c='_';
+    }
+    const auto first=label.find_first_not_of(' ');
+    if (first==std::string::npos) return exe+".exe";
+    label=label.substr(first,label.find_last_not_of(' ')-first+1);
+    // A dot inside a caption can turn the prefix into a reserved device name.
+    if (!validName(label+"_"+exe)) label.insert(0,"_");
+    // Leave room for run folders and PNG names, without splitting a UTF-8 sequence.
+    if (label.size()>96) {
+        std::uint64_t hash=14695981039346656037ULL;
+        for (unsigned char c : label) hash=(hash^c)*1099511628211ULL;
+        size_t end=78;
+        while (end && (static_cast<unsigned char>(label[end])&0xc0)==0x80) --end;
+        std::ostringstream suffix;
+        suffix << '_' << std::hex << hash;
+        label.resize(end);
+        label+=suffix.str();
+    }
+    return label+"_"+exe+".exe";
 }
 
 fs::path programDirectory(const fs::path& root, const std::string& name, bool desktop) {
@@ -1257,6 +1303,7 @@ struct Node {
     Surface surface;
     bool rechecked = false, backdropChecked = false;
     std::string label = "미분석";
+    std::string idleReason; // Current analysis only, never carried across profiles or runs.
     Bytes fp;
     std::vector<Candidate> actions;
     std::optional<Action> minimizeBox, maximizeBox;
@@ -1460,7 +1507,7 @@ struct ProgramBlocks {
 constexpr auto BlockFile = "blocked_regions.json";
 constexpr std::size_t MaxBlocks = 1024;
 
-ProgramBlocks readBlocks(const fs::path& dir) {
+ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) {
     const auto file = dir / BlockFile;
     require(!fs::is_symlink(file), "누름 금지 파일 경로 오류");
     if (!fs::exists(file)) return {};
@@ -1468,7 +1515,9 @@ ProgramBlocks readBlocks(const fs::path& dir) {
     try {
         const auto data = readStored(file,true);
         const auto& rows = data.at("regions");
-        require(data.at("version")==1 && data.at("app")==programKey(dir.filename().u8string(),true) &&
+        const auto owner=programKey(dir.filename().u8string(),true);
+        const bool copied=!copiedFrom.empty() && data.at("app")==copiedFrom && copiedFrom!=owner;
+        require(data.at("version")==1 && (data.at("app")==owner || copied) &&
                 rows.is_array() && rows.size()<=MaxBlocks);
         const auto area = [](const Json& row) {
             ProgramBlock b{integer(row.at("width")),integer(row.at("height")),row.at("popup").get<bool>(),
@@ -1489,6 +1538,13 @@ ProgramBlocks readBlocks(const fs::path& dir) {
                         b.top>=b.height*mask/100);
                 blocks.local.push_back({b,depth,mask,unhex(row.at("fp"),MapW*MapH*3)});
             }
+        }
+        if (copied) {
+            // Only a copy already placed in this selected folder. Keep the original untouched.
+            auto converted=data;
+            converted["app"]=owner;
+            require(readStored(file,true)==data);
+            writeFile(file,dump(converted));
         }
     } catch (const std::exception&) {
         throw std::runtime_error("프로그램 누름 금지 기록 확인 필요 · 입력 보류");
@@ -1601,7 +1657,13 @@ inline Json mapData(const fs::path& dir, bool desktop) {
             data = readStored(run/"result.json",desktop);
             const string owner = data.contains("program") ? data.at("program").get<string>() :
                 programName(data.at("app").get<string>(),desktop);
-            require(programKey(owner,desktop)==app && !data.value("sample",false));
+            // Old reports copied by the operator keep their original timestamps and metadata.
+            // Only accept legacy EXE-only results inside a matching Title_EXE folder.
+            const auto previous=programKey(owner,desktop);
+            const bool legacy=desktop && !data.contains("capture") && data.value("systemMouse",false) &&
+                !previous.empty() && previous==programKey(programName(data.value("app",""),true),true) &&
+                app.size()>previous.size()+1 && app.compare(app.size()-previous.size()-1,std::string::npos,"_"+previous)==0;
+            require((previous==app || legacy) && !data.value("sample",false));
             const auto& records = data.at("nodes");
             const int mask = data.contains("mask") ? integer(data.at("mask")) : 0;
             require(records.is_array() && mask>=0 && mask<=50 && data.at("edges").is_array() &&
@@ -2452,7 +2514,44 @@ struct Session {
     std::set<const Candidate*> selected;
     std::minstd_rand randomizer;
     int activeGoal=-1, lastGoal=-1;
+    std::string lastMethod;
+    long long lastSurface=0;
+    bool uniformSaved=false;
     bool replanningQA=false;
+
+    Json captureTrace() const {
+        const auto& d=*hooks.diagnostics;
+        Json result={{"title",clean(cfg.windowTitle,260)},{"hostPid",std::to_string(d.hostPid)},
+                     {"hostHwnd",std::to_string(d.hostHwnd)},{"targetPid",std::to_string(d.targetPid)},
+                     {"targetHwnd",std::to_string(d.targetHwnd)},{"width",d.width},{"height",d.height},
+                     {"method",d.method}};
+        if (d.surface) result["surfaceHwnd"]=std::to_string(d.surface);
+        if (d.lastInput) result["lastInputHwnd"]=std::to_string(d.lastInput);
+        if (uniformSaved) result["uniformFile"]="capture_uniform.png";
+        return result;
+    }
+
+    void saveUniform() {
+        if (!hooks.diagnostics || hooks.diagnostics->uniform.rgb.empty()) return;
+        auto im=std::exchange(hooks.diagnostics->uniform,Image{});
+        if (!hooks.encodePng) return;
+        try {
+            require(im.width>0 && im.height>0 && im.width<=16384 && im.height<=16384 &&
+                    im.rgb.size()==std::size_t(im.width)*im.height*3);
+            // Never save an unmasked row, even if an adapter was built separately.
+            const auto offset=std::size_t(im.height*cfg.mask/100)*im.width*3;
+            std::fill_n(im.rgb.begin(),offset,0);
+            const auto png=hooks.encodePng(im);
+            constexpr unsigned char sig[]={137,80,78,71,13,10,26,10};
+            require(png.size()>=33 && std::equal(std::begin(sig),std::end(sig),png.begin()));
+            writeFile(st.folder/"capture_uniform.png",reinterpret_cast<const char*>(png.data()),png.size());
+            uniformSaved=true;
+        } catch (...) {
+            event("capture_failed",-1,-1,"capture_uniform.png",0,"단색 진단 PNG를 저장할 수 없습니다.");
+            return;
+        }
+        event("uniform_frame",-1,-1,"capture_uniform.png",0,"상단 가림 적용 · 분석과 입력에서 제외");
+    }
 
     Session(const Config& c, const Hooks& h) : cfg(c), hooks(h) {
         duration = std::clamp(c.seconds, 1, 86400);
@@ -2849,6 +2948,15 @@ struct Session {
         Json e = {{"at",std::round(elapsed()*1000)/1000},{"src",src < 0 ? "" : number(src)},
                   {"dst",dst < 0 ? "" : number(dst)},{"label",clean(label)},{"ms",ms},
                   {"speed",st.speed},{"status",status},{"detail",clean(detail)}};
+        if (hooks.diagnostics) {
+            const auto& d=*hooks.diagnostics;
+            if (status=="capture" || status=="uniform_frame" || status=="error") e["capture"]=captureTrace();
+            if (status=="input") {
+                e["targetPid"]=std::to_string(d.targetPid);
+                e["surfaceHwnd"]=std::to_string(d.surface);
+                e["inputHwnd"]=std::to_string(d.lastInput);
+            }
+        }
         if (activeGoal>=0) e["scenarioId"]=goals[activeGoal].info.id;
         if (recent.size() >= 200) recent.pop_front();
         recent.push_back(e);
@@ -2887,8 +2995,18 @@ struct Session {
             try {
                 auto im=hooks.capture();
                 validateFrame(im);
+                if (hooks.diagnostics) {
+                    const auto& d=*hooks.diagnostics;
+                    if (lastSurface!=d.surface || lastMethod!=d.method) {
+                        lastSurface=d.surface;
+                        lastMethod=d.method;
+                        event("capture",-1,-1,d.method,0,"HWND "+std::to_string(d.surface)+" · "+
+                              std::to_string(im.width)+" × "+std::to_string(im.height)+" px");
+                    }
+                }
                 return im;
             } catch (const std::exception& ex) {
+                if (std::string(ex.what()).rfind("[uniform]",0)==0) saveUniform();
                 poll();
                 if (cfg.systemMouse && hooks.targetClosed && hooks.targetClosed()) throw;
                 // The caller must record an actual minimizing click before restoring.
@@ -2935,7 +3053,11 @@ struct Session {
             for (int c = 0; c < 3; ++c)
                 if (std::abs(im.rgb[i+c]-im.rgb[offset+c]) >= 3) return;
         }
-        throw std::runtime_error(cfg.systemMouse ? "[uniform] 화면 표시 대기" : "빈 화면 또는 캡처 제한");
+        if (hooks.diagnostics && !hooks.diagnostics->uniformSeen) {
+            hooks.diagnostics->uniformSeen=true;
+            hooks.diagnostics->uniform=im;
+        }
+        throw std::runtime_error(cfg.systemMouse ? "[uniform] 가림 영역 밖의 화면이 단색입니다." : "빈 화면 또는 캡처 제한");
     }
 
     // Only a recognized client may keep its map. A same-sized page can change
@@ -3452,8 +3574,35 @@ struct Session {
         cacheFile = programDir / cacheName(identity);
     }
 
+    // K1QC 0.6.26 did not record the title. Never read a sibling EXE directory:
+    // the operator explicitly assigns a copy to one Title_EXE before its first run.
+    std::string copiedFrom() const {
+        if (!cfg.systemMouse || cfg.observeOnly || cfg.windowTitle.empty() ||
+            cfg.key!=desktopLearningKey(cfg.app,cfg.windowTitle)) return {};
+        const auto exe=programKey(programName(cfg.app,true),true);
+        return exe==programKey(programName(cfg.key,true),true) ? std::string() : exe;
+    }
+
+    void importCopiedProfile() {
+        const auto previous=copiedFrom();
+        if (previous.empty() || fs::exists(cacheFile) || fs::is_symlink(cacheFile)) return;
+        Json old=identity;
+        old["app"]=previous;
+        const auto source=programDir/cacheName(old);
+        if (!fs::exists(source)) return;
+        auto db=readStored(source,true);
+        require(db.at("version")==Version && db.at("identity")==old &&
+                db.at("nodes").is_array() && !db.at("nodes").empty() && db.at("speed").is_number(),
+                "복사한 이전 학습 자료의 형식을 확인하세요.");
+        db["identity"]=identity;
+        require(!fs::exists(cacheFile) && !fs::is_symlink(cacheFile));
+        writeFile(cacheFile,dump(db));
+        event("profile_copy",-1,-1,previous,0,"현재 크기와 상단 가림에 맞는 이전 학습 사본 변환");
+    }
+
     void restore() {
         identify();
+        if (!st.folder.empty()) importCopiedProfile();
         outcomes.clear();
         if (cfg.mode == "learn" && !cfg.systemMouse) return;
         if (!fs::exists(cacheFile)) {
@@ -3709,7 +3858,19 @@ struct Session {
         outlines(&node);
         dirty = true;
         stats();
-        event(again ? "recheck" : "analysis", index, -1, node.label, 0, "후보 " + std::to_string(node.actions.size()) + "개");
+        std::string detail="후보 "+std::to_string(node.actions.size())+"개";
+        if (cfg.systemMouse) {
+            const auto available=std::count_if(node.actions.begin(),node.actions.end(),
+                [](const Candidate& a){return a.allowed();});
+            detail="AI 응답 "+std::to_string(actions.size())+"개 · 화면 후보 "+std::to_string(node.actions.size())+
+                   "개 · 입력 가능 "+std::to_string(available)+"개";
+            node.idleReason.clear();
+            if (node.actions.empty())
+                node.idleReason=actions.empty()?"[no_controls] 버튼 미인식":"[filtered] 유효한 좌표 또는 역할 없음";
+            else if (!available) node.idleReason="[filtered] 현재 입력 가능한 후보 없음";
+            if (!node.idleReason.empty()) detail+=" · "+node.idleReason;
+        }
+        event(again ? "recheck" : "analysis", index, -1, node.label, 0, detail);
         save();
     }
 
@@ -3720,6 +3881,7 @@ struct Session {
         auto& node = nodes[current];
         const bool again = node.rechecked;
         st.reason = again ? "화면 변화 대기 · " + number(current) : "다른 버튼 찾는 중 · " + number(current);
+        if (again && !node.idleReason.empty()) st.reason=node.idleReason+" · "+st.reason;
         publish(true);
         if (again) wait(500);
         im = stable(fp);
@@ -3924,7 +4086,7 @@ struct Session {
 
     void execute() {
         outlines();
-        if (cfg.systemMouse) blocks = readBlocks(programDir);
+        if (cfg.systemMouse) blocks = readBlocks(programDir,copiedFrom());
         // Observation deliberately bypasses all cached actions. A fresh report
         // must not replace or invalidate an existing multi-screen graph.
         if (cfg.observeOnly) {
@@ -4231,6 +4393,7 @@ struct Session {
                      {"screens",st.screens},{"buttons",st.buttons},{"transitions",st.transitions},
                      {"actions",st.actions},{"errors",st.errors},{"changes",st.changes},
                      {"blocked",st.blocked},{"repeats",st.repeats},{"calls",st.calls},{"events",recent}});
+        if (hooks.diagnostics) data["capture"]=captureTrace();
         for (const auto& g : goals)
             data["scenarios"].push_back({{"id",g.info.id},{"title",g.info.title},{"detail",g.info.detail},
                 {"started",g.starts},{"matched",g.matches},{"failed",g.failures},

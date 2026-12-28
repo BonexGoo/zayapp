@@ -8,6 +8,8 @@
 namespace BOSS::Automation {
 // Derive the storage name from a verified executable path or Android package.
 std::string programName(const std::string& path, bool desktop);
+// K1QC only. An immutable logical key in basename.exe form. Never use this to open a window.
+std::string desktopLearningKey(const std::string& path, const std::string& title);
 // Resolve one direct child of the storage root. Reuse its original spelling.
 std::filesystem::path programDirectory(const std::filesystem::path& root, const std::string& name, bool desktop);
 // Move old data only on first use. An existing root, even an empty one, is authoritative.
@@ -25,6 +27,16 @@ struct Image {
     bool popup = false;
     int rootWidth = 0, rootHeight = 0;
     int popupDepth = 0; // Number of owner windows between the active client and the root, including the root.
+};
+
+// Optional, local-only desktop trace. The session and device share a single worker.
+struct CaptureDiagnostics {
+    std::string method;
+    long long hostPid=0, hostHwnd=0, targetPid=0, targetHwnd=0;
+    long long surface=0, lastInput=0;
+    int width=0, height=0;
+    Image uniform; // Only the first failed, masked, verified frame. Never used as model input.
+    bool uniformSeen=false;
 };
 
 struct Action {
@@ -63,6 +75,8 @@ struct Config {
     bool systemMouse = false;
     // Empty uses ordinary playback. Explicit IDs must all match the restored desktop graph.
     std::vector<std::string> scenarios{};
+    // Optional original K1QC title, frozen at selection. Never taken from a popup.
+    std::string windowTitle{};
 };
 
 struct Status {
@@ -140,6 +154,7 @@ struct Hooks {
     std::function<Image()> pauseCapture;
     // Optional worker-side RGB decoder for this run's own masked report images.
     std::function<Image(const std::vector<unsigned char>&)> decodePng{};
+    CaptureDiagnostics* diagnostics=nullptr;
 };
 
 // Read just the two persisted totals for the selected desktop profile, without

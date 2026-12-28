@@ -71,6 +71,9 @@ using Cancel=std::function<bool()>;
 struct Window {
     sint64 id=0,pid=0;
     string title,exe,path;
+    // Freeze once after resolving the owner. path remains the OS identity.
+    string learningKey;
+    const string& profile() const {return learningKey.empty()?path:learningKey;}
     bool isOwn=false;
 #if BOSS_WINDOWS
     sint64 owner=0;
@@ -92,10 +95,20 @@ std::vector<Window> enumerate() {
 #endif
         w.title=(chars)row("windowtext").GetText();
         w.path=(chars)row("filepath").GetText();
-        if(!w.id || (!w.isOwn && (w.title.empty() || w.path.empty()))) continue;
+        if(!w.id || (!w.isOwn && w.path.empty())) continue;
+#if BOSS_WINDOWS
+        // Keep real untitled application windows but not invisible utility surfaces.
+        if(!w.isOwn && w.title.empty()) {
+            auto& r=row("windowrect");
+            if(w.owned || sint64(r("right").GetInt())-r("left").GetInt()<64 ||
+                    sint64(r("bottom").GetInt())-r("top").GetInt()<64) continue;
+        }
+#else
+        if(w.title.empty() && !w.isOwn) continue;
+#endif
         w.exe=w.path.substr(w.path.find_last_of("/\\")+1);
         if(w.isOwn && w.id==Platform::GetWindowHandle()) list.insert(list.begin(),w);
-        else if(!w.title.empty()) list.push_back(w);
+        else if(!w.isOwn || !w.title.empty()) list.push_back(w);
     }
     return list;
 }
@@ -128,6 +141,17 @@ struct Device {
     Cancel stopRequested;
 #if BOSS_WINDOWS
     Cancel pauseRequested;
+    CaptureDiagnostics* diagnostics=nullptr;
+    void traceCapture(const Image& im,bool input=false) {
+        if(!diagnostics) return;
+        sint64 h=0,hit=0;
+        const auto route=Utility::GetProgramCaptureInfo(token,h,&hit);
+        if(input) {diagnostics->lastInput=hit;return;}
+        diagnostics->method=route?route:"none";
+        diagnostics->surface=h;
+        diagnostics->width=im.width;
+        diagnostics->height=im.height;
+    }
 #endif
     rect128 bounds{},host{},popup{};
     sint32 popupDepth=0;
@@ -294,10 +318,16 @@ struct Device {
             else if((recover || stopRequested) && !prepare(false) && !checkBounds(&outside))
                 reason=outside?"area":"bounds";
 #endif
-            else if(Utility::CaptureProgramWindow(token,rgb,im.width,im.height,mask,&reason)) break;
+            else {
+                const bool ok=Utility::CaptureProgramWindow(token,rgb,im.width,im.height,mask,&reason);
 #if BOSS_WINDOWS
-            else probeState();
+                traceCapture(im);
 #endif
+                if(ok) break;
+#if BOSS_WINDOWS
+                probeState();
+#endif
+            }
             if(closed) {
                 if(recover) recoverOnce();
                 throw std::runtime_error("[closed] 대상의 본창이 닫혔습니다.");
@@ -309,8 +339,17 @@ struct Device {
                 code=="target" || code=="visibility" || code.compare(0,8,"overlay:")==0;
             const bool settling=outside || code=="uniform" || code=="copy";
             outsideReads=outside?outsideReads+1:0;
-            if(!recover || (!moving && !settling) || (outside?outsideReads>=9:retry>=(settling?8:30)))
+            if(!recover || (!moving && !settling) || (outside?outsideReads>=9:retry>=(settling?8:30))) {
+#if BOSS_WINDOWS
+                if(diagnostics && !diagnostics->uniformSeen && code=="uniform" &&
+                   im.width>0 && im.height>0 && sint64(im.width)*im.height*3==rgb.Count()) {
+                    diagnostics->uniformSeen=true;
+                    im.rgb.assign(&rgb[0],&rgb[0]+rgb.Count());
+                    diagnostics->uniform=std::move(im);
+                }
+#endif
                 throw std::runtime_error(captureMessage(code));
+            }
             // Allow time for a modal to appear or the owner to become enabled again.
             if(moving && retry==5) recoverOnce();
             for(int tick=0;tick<4;++tick) {
@@ -562,13 +601,14 @@ struct WindowGuides {
     bool inspect(const Window& target,const Viewport& view,const rect128& box,const rect128& frame,
                  const rect128& popup,int depth,int mask,const fs::path& root,long long now) {
         if(inspecting && (inspecting->target.id!=target.id || inspecting->target.pid!=target.pid ||
-           inspecting->target.path!=target.path || inspecting->view.host!=view.host ||
+           inspecting->target.path!=target.path || inspecting->target.profile()!=target.profile() ||
+           inspecting->view.host!=view.host ||
            inspecting->mask!=mask || !same(inspecting->view.area,view.area) ||
            !inspecting->unchanged(box,frame,popup,depth))) clearInspection();
         if(!inspecting) {
             controls.clear();mapW=mapH=0;dirty=true;
             inspecting=std::make_shared<Inspection>(Inspection{target,view,box,frame,popup,depth,mask,
-                desktopInspector(root,target.path,mask)});
+                desktopInspector(root,target.profile(),mask)});
         }
         if(pending.valid()) {
             if(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
@@ -1320,7 +1360,7 @@ struct Runtime final {
         if(same) return;
         const auto width=guides.rootW,height=guides.rootH,mask=guides.rootMask;
         try {
-            pendingCounts=std::async(std::launch::async,[root=directory(),key=target.path,mask,width,height] {
+            pendingCounts=std::async(std::launch::async,[root=directory(),key=target.profile(),mask,width,height] {
                 try {return desktopLearning(root,key,mask,width,height);}
                 catch(const std::exception&) {return LearningCounts{};}
             });
@@ -1361,7 +1401,7 @@ struct Runtime final {
             Device observer(target);
             if(!observer.checkBounds()) throw std::runtime_error(captureMessage("bounds"));
             const auto& r=observer.bounds;
-            picker.load(scenarios(storage(program()),target.path,value,r.r-r.l,r.b-r.t),value);
+            picker.load(scenarios(storage(program()),target.profile(),value,r.r-r.l,r.b-r.t),value);
         } else picker.change(cmd,value);
         refresh();
     }
@@ -1389,7 +1429,9 @@ struct Runtime final {
         const auto* match=uniqueTarget?uniqueRoot(list):nullptr;
         if(!match || (match->id==target.id && match->pid==target.pid))
             throw std::runtime_error("종료된 앱의 본창을 확인할 수 없습니다. 대상을 다시 선택하세요.");
+        const auto key=target.learningKey;
         target=*match;
+        target.learningKey=key;
         targetClosed=false;
     }
     // The drawing thread owns all desktop window operations.
@@ -1680,7 +1722,7 @@ struct Runtime final {
         return root;
     }
     string program() const {
-        return target.id?programName(target.path,BOSS_WINDOWS):string();
+        return target.id?programName(target.profile(),BOSS_WINDOWS):string();
     }
     static string runLabel(const fs::path& dir,const fs::path& root) {
         if(dir.empty()) return {};
@@ -1924,7 +1966,14 @@ struct Runtime final {
         if(listing==2) return size_t(i)<reports.size()?flat(runLabel(reports[i],directory())):string();
         if(size_t(i)>=windows.size()) return {};
         const auto& w=windows[i];
-        return flat((w.isOwn || w.exe==w.title)?w.title:w.exe+"  /  "+w.title);
+        string label=w.title.empty()?w.exe:(w.isOwn || w.exe==w.title)?w.title:w.title+"  /  "+w.exe;
+#if BOSS_WINDOWS
+        // A label is not an OS identity. Make otherwise indistinguishable instances selectable.
+        if(scope=="k1qc" && !w.isOwn && std::any_of(windows.begin(),windows.end(),[&](const Window& other) {
+            return other.id!=w.id && other.title==w.title && other.exe==w.exe;
+        })) label="PID "+std::to_string(w.pid)+" / HWND "+std::to_string(w.id)+"  ·  "+label;
+#endif
+        return flat(label);
     }
     void select(int i) {
         if(i< -1 || (i>=0 && (listing!=0 || size_t(i)>=windows.size())))
@@ -1948,11 +1997,14 @@ struct Runtime final {
 #endif
         const auto previous=program();
 #if BOSS_WINDOWS
-        if(!selected || selected->id!=target.id || selected->pid!=target.pid || selected->path!=target.path)
+        const auto key=(selected && scope=="k1qc")?desktopLearningKey(selected->path,selected->title):string();
+        if(!selected || selected->id!=target.id || selected->pid!=target.pid ||
+            selected->path!=target.path || key!=target.learningKey)
             picker=ScenarioPicker{};
 #endif
         target=selected?*selected:Window{};
 #if BOSS_WINDOWS
+        target.learningKey=key;
         countWidth=0; // Discard any asynchronous result for a previous selection.
         releaseOrder();
 #endif
@@ -2053,12 +2105,21 @@ struct Runtime final {
             cfg.systemMouse=true;
 #endif
             Device dev(target,view,std::move(recover),[this]{return stopping();},owner);
-            cfg.key=target.path;
+            cfg.key=target.profile();
             Hooks hooks;
             hooks.encodePng=encodePng;
             hooks.targetClosed=[&]{return dev.lostAfterInput();};
             hooks.targetMinimized=[&]{return dev.minimizedAfterInput();};
 #if BOSS_WINDOWS
+            CaptureDiagnostics diagnostics;
+            if(scope=="k1qc") {
+                cfg.windowTitle=target.title;
+                diagnostics.hostPid=Utility::GetProcessID();
+                diagnostics.hostHwnd=owner;
+                diagnostics.targetPid=target.pid;
+                diagnostics.targetHwnd=target.id;
+                dev.diagnostics=hooks.diagnostics=&diagnostics;
+            }
             hooks.targetMaximized=[&]{return dev.maximizedAfterInput();};
             rect128 previewArea{};
             bool previewPopup=false;
@@ -2129,6 +2190,7 @@ struct Runtime final {
             hooks.perform=[&](const Action& a){
 #if BOSS_WINDOWS
                 performInput(dev,a,[this]{return stopping();});
+                dev.traceCapture(Image{},true);
                 if(a.kind=="tap" && !interrupted()) {
                     if(view.host) guides.clicked(dev.surface().l+a.x,dev.surface().t+a.y,dev.host);
                     sounds.play(AutomationSounds::Click);
