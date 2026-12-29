@@ -37,6 +37,60 @@ namespace
 #if BOSS_WINDOWS
 namespace
 {
+    // ZayApp의 edit_box만 비활성 창에 남기지 않는다. 창의 Z 순서는 사용하지 않는다.
+    struct AppEditFocus
+    {
+        sint64 mHost {0};
+        bool mObserving {false};
+        bool mLost {false};
+        bool mPublished {false};
+        bool mReleasing {false};
+        bool mBackgroundTouch {false};
+
+        void Bind(sint64 host);
+        bool IsActive() const;
+
+        void Publish(bool captured)
+        {
+            if(mPublished == captured) return;
+            mPublished = captured;
+            ZayWidgetDOM::SetValue("program.capture", captured? "1" : "0");
+        }
+
+        void Release(ZayObject& view, bool repaint = true)
+        {
+            if(mReleasing) return;
+            mReleasing = true;
+            struct Reset {bool& Flag; ~Reset() {Flag = false;}} Guard {mReleasing};
+            // 기존 해제 콜백으로 조합 중인 글자를 확정한다. Enter는 발생시키지 않는다.
+            view.clearCapture();
+            Publish(false);
+            if(repaint) view.invalidate();
+        }
+
+        void Check(ZayObject& view, bool beforeTouch = false)
+        {
+            if(mReleasing) return;
+            const bool Lost = mLost;
+            mLost = false;
+            const bool Editing = (0 < ZayControl::GetCaptureInfo().mDomName.Length());
+            const bool Active = (!Editing && !beforeTouch) || IsActive();
+            // CT_Touch는 GT_Pressed보다 먼저 온다. 뒤에서 받은 클릭이 캡처를 생성한
+            // 직후 창이 다시 활성화돼도, 다음 정상 클릭을 처리하기 전에 옛 캡처를 푼다.
+            const bool Drop = Editing && (Lost || mBackgroundTouch || !Active);
+            if(beforeTouch) mBackgroundTouch = !Active;
+            if(Drop) Release(view);
+            else Publish(view.isCapturing());
+        }
+    };
+
+    AppEditFocus& EditFocus()
+    {
+        // 네이티브 콜백에는 뷰 포인터를 넘기지 않는다. 메인 UI 스레드에 한 개만 둔다.
+        static thread_local AppEditFocus State;
+        return State;
+    }
+
     // zayapp://open/v1/<요청 ID>/<확인값>/<현재 페이지 전체의 Base64URL>
     // URL의 대소문자, 이미 이스케이프된 값, 쿼리와 프래그먼트를 그대로 보존한다.
     struct WebLaunch
@@ -173,8 +227,13 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
             if(gOSScale != OSScale) ZayWidgetDOM::SetValue("program.osscale", String::FromInteger(gOSScale = OSScale));
             static sint32 gPhysicalDpi = 0; const sint32 PhysicalDpi = Platform::Utility::GetPhysicalDpi();
             if(gPhysicalDpi != PhysicalDpi) ZayWidgetDOM::SetValue("program.screendpi", String::FromInteger(gPhysicalDpi = PhysicalDpi));
-            static bool gCapturing = false; const bool Capturing = m->isCapturing();
-            if(gCapturing != Capturing) ZayWidgetDOM::SetValue("program.capture", (gCapturing = Capturing)? "1" : "0");
+            #if BOSS_WINDOWS
+                EditFocus().Bind(Platform::GetWindowHandle());
+                EditFocus().Check(m());
+            #else
+                static bool gCapturing = false; const bool Capturing = m->isCapturing();
+                if(gCapturing != Capturing) ZayWidgetDOM::SetValue("program.capture", (gCapturing = Capturing)? "1" : "0");
+            #endif
 
             // 제이에디터에 틱전달
             if(m->mMainWidget.TickOnce())
@@ -408,8 +467,26 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
             }
         }
     }
-    else if(type == CT_Activate && !boolo(in).ConstValue())
-        m->clearCapture();
+    #if BOSS_WINDOWS
+        else if(type == CT_Touch)
+            EditFocus().Check(m(), true);
+        else if(type == CT_Activate)
+        {
+            auto& Focus = EditFocus();
+            // 배경 창도 같은 뷰로 알림을 보낸다. 메인 창의 편집이 유효하면 유지한다.
+            if(!boolo(in).ConstValue() && (!Focus.mObserving || Focus.mLost || !Focus.IsActive()))
+                Focus.Release(m());
+            else Focus.Check(m());
+        }
+        else if(type == CT_Destroy)
+        {
+            EditFocus().Bind(0);
+            EditFocus().Release(m(), false);
+        }
+    #else
+        else if(type == CT_Activate && !boolo(in).ConstValue())
+            m->clearCapture();
+    #endif
 }
 
 ZAY_VIEW_API OnNotify(NotifyType type, chars topic, id_share in, id_cloned_share* out)
@@ -448,6 +525,11 @@ ZAY_VIEW_API OnNotify(NotifyType type, chars topic, id_share in, id_cloned_share
             auto Cursor = (CursorRole) sint32o(in).Value();
             m->SetCursor(Cursor);
         }
+        #if BOSS_WINDOWS
+            // 알림은 지연될 수 있으므로 전달된 이전 이름으로 새 입력칸을 닫지 않는다.
+            else if(!String::Compare(topic, "CapturePressing"))
+                EditFocus().Check(m());
+        #endif
         else if(!String::Compare(topic, "LangPressing"))
         {
             auto Lang = String(in);
@@ -644,6 +726,11 @@ ZAY_VIEW_API OnGesture(GestureType type, sint32 x, sint32 y)
 
 ZAY_VIEW_API OnRender(ZayPanel& panel)
 {
+    #if BOSS_WINDOWS
+        // 첫 틱 전의 그리기와 창 핸들 재생성도 포함한다.
+        EditFocus().Bind(Platform::GetWindowHandle());
+        EditFocus().Check(m());
+    #endif
     m->mNativeState->painting = true;
     #if BOSS_WINDOWS
         auto& Link = WebLink();
@@ -688,6 +775,10 @@ ZayAppData::ZayAppData()
     ZayWidgetDOM::SetValue("program.locale", '\'' + gLastLocale + '\'');
     ZayWidgetDOM::SetValue("program.osscale", String::FromInteger(Platform::Utility::GetOSScale()));
     ZayWidgetDOM::SetValue("program.screendpi", String::FromInteger(Platform::Utility::GetPhysicalDpi()));
+    #if BOSS_WINDOWS
+        EditFocus().Bind(0);
+        EditFocus() = AppEditFocus();
+    #endif
     ZayWidgetDOM::SetValue("program.capture", "0");
     ZayWidgetDOM::SetValue("program.lang", "English");
     #if BOSS_NEED_FULLSCREEN
@@ -3604,3 +3695,94 @@ void ZayAppData::SendWidgetLog(chars projcode, chars text)
     if(auto CurSubWidget = mSubWidgets.Access(*CurWidgetName))
         CurSubWidget->SendLog(text);
 }
+
+#if BOSS_WINDOWS
+// Win32 매크로의 범위를 이 구현부로 한정한다.
+#ifndef NOMINMAX
+    #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+#endif
+#include <cstring>
+#include <windows.h>
+#include <commctrl.h>
+
+namespace
+{
+    // MSVC/MinGW 모두 기존 프로젝트 설정으로 빌드한다. 관찰을 등록하지 못해도
+    // CT_Activate와 전경 창 판정은 독립적으로 동작한다.
+    struct EditWindowApi
+    {
+        HMODULE mModule = ::LoadLibraryExW(L"comctl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        template<typename T> T Resolve(const char* name) const
+        {
+            if(!mModule) return nullptr;
+            const auto Proc = ::GetProcAddress(mModule, name);
+            T Result = nullptr;
+            static_assert(sizeof(Proc) == sizeof(Result), "Window API pointer size");
+            ::memcpy(&Result, &Proc, sizeof(Result));
+            return Result;
+        }
+        decltype(&::SetWindowSubclass) Attach = Resolve<decltype(Attach)>("SetWindowSubclass");
+        decltype(&::RemoveWindowSubclass) Detach = Resolve<decltype(Detach)>("RemoveWindowSubclass");
+        decltype(&::DefSubclassProc) Next = Resolve<decltype(Next)>("DefSubclassProc");
+        ~EditWindowApi() {if(mModule) ::FreeLibrary(mModule);}
+    };
+
+    const EditWindowApi& EditApi()
+    {
+        static const EditWindowApi Api;
+        return Api;
+    }
+
+    // 틱 사이에 다른 창으로 갔다가 돌아오는 경우를 기억한다. 이 콜백에서는
+    // 뷰에 재진입하거나 메시지를 소비하지 않고 원래 창 프로시저로 계속 전달한다.
+    LRESULT CALLBACK EditWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+        UINT_PTR id, DWORD_PTR data)
+    {
+        auto& Focus = *reinterpret_cast<AppEditFocus*>(data);
+        if(hwnd == reinterpret_cast<HWND>(ublock(Focus.mHost)))
+        {
+            if((msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE)
+                || (msg == WM_ACTIVATEAPP && !wp) || (msg == WM_SHOWWINDOW && !wp)
+                || (msg == WM_SIZE && wp == SIZE_MINIMIZED))
+                Focus.mLost = true;
+            if(msg == WM_NCDESTROY)
+            {
+                Focus.mLost = true;
+                Focus.mHost = 0;
+                Focus.mObserving = false;
+            }
+        }
+        if(msg == WM_NCDESTROY)
+            EditApi().Detach(hwnd, EditWindowMessage, id);
+        return EditApi().Next(hwnd, msg, wp, lp);
+    }
+
+    void AppEditFocus::Bind(sint64 host)
+    {
+        if(mHost == host && (!host || mObserving)) return;
+        const auto& Api = EditApi();
+        const auto Id = reinterpret_cast<UINT_PTR>(this);
+        if(mHost != host)
+        {
+            if(mObserving)
+                Api.Detach(reinterpret_cast<HWND>(ublock(mHost)), EditWindowMessage, Id);
+            if(mHost) mLost = true;
+            mHost = host;
+            mObserving = false;
+        }
+        if(mHost && Api.Attach && Api.Detach && Api.Next)
+            mObserving = !!Api.Attach(reinterpret_cast<HWND>(ublock(mHost)), EditWindowMessage,
+                Id, reinterpret_cast<DWORD_PTR>(this));
+    }
+
+    bool AppEditFocus::IsActive() const
+    {
+        const auto Host = reinterpret_cast<HWND>(ublock(mHost));
+        return Host && ::GetForegroundWindow() == Host && ::GetActiveWindow() == Host
+            && ::IsWindowVisible(Host) && !::IsIconic(Host);
+    }
+}
+#endif

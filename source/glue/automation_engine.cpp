@@ -312,7 +312,12 @@ inline void eventRow(std::ostream& out, const Json& e) {
         key == "mismatch" ? "화면 불일치" : key == "error" ? "오류" : key == "analysis" ? "화면 분석" :
         key == "recheck" ? "재분석" : key == "branch" ? "경로 변경" : key == "resume" ? "탐색 재개" :
         key == "manual_block" ? "누름 금지 지정" :
-        key == "manual_clear" ? "누름 금지 해제" :
+        key == "manual_clear" ? "사용자영역 제거" :
+        key == "manual_keyboard" ? "텍스트입력 영역 지정" :
+        key == "manual_next" ? "입력 후 클릭 지정" :
+        key == "keyboard_next" ? "입력 후 클릭" :
+        key == "keyboard_sent" ? "텍스트입력 전송" :
+        key == "keyboard_held" ? "텍스트입력 보류" :
         key == "input" ? "입력 요청" : key == "done" ? "완료" : key == "stopped" ? "중지" : key;
     const bool changed = key == "changed" || key == "popup_closed";
     const bool bad = key == "qa_failed" || key == "mismatch" || key == "error" || key == "timeout" || key == "failed"
@@ -326,7 +331,7 @@ inline void eventRow(std::ostream& out, const Json& e) {
     else out << "—";
     out << "</td><td><span class='chip " << (bad ? "bad" : changed ? "" : "idle") << "'>"
         << label << "</span>";
-    const auto detail = text(e, "detail");
+    const auto detail = text(e, "detailText",text(e,"detail").c_str());
     if (!detail.empty()) out << "<small>" << detail << "</small>";
     out << "</td></tr>";
 }
@@ -391,7 +396,7 @@ inline string render(const Json& data) {
             out << "<span>화면 전환 " << count(number(data, "rampEvery")) << "회마다 +"
                 << number(data, "rampStep") << "×</span>";
     }
-    out << "</div><p class='why'>" << text(data, "reason")
+    out << "</div><p class='why'>" << text(data, "reasonText",text(data,"reason").c_str())
         << "</p></div></header><main class='wrap'><div class='metrics'>";
     const auto metric = [&](const char* name, double value, bool bad = false) {
         out << "<div class='metric'>" << name << "<strong class='" << (bad && value ? "bad" : "")
@@ -420,13 +425,15 @@ inline string render(const Json& data) {
         out << "<section><h2>창과 캡처 정보</h2><p class='dim'>" << text(trace,"title","제목 없음")
             << " · " << exe << " · 마지막 캡처 경로 <b>" << text(trace,"method","미확인")
             << "</b> · " << count(number(trace,"width")) << " × " << count(number(trace,"height"))
-            << " px · 상단 가림 " << count(number(data,"mask")) << "%</p>"
-            << "<div class='panel empty'>K1QC PID " << text(trace,"hostPid") << " / HWND " << text(trace,"hostHwnd")
+            << " px";
+        if (field(trace,"virtualMouse").is_boolean())
+            out << " · 가상마우스 " << (field(trace,"virtualMouse")==true ? "ON" : "OFF");
+        out << "</p><div class='panel empty'>K1QC PID " << text(trace,"hostPid") << " / HWND " << text(trace,"hostHwnd")
             << " &nbsp;·&nbsp; 대상 PID " << text(trace,"targetPid") << " / HWND " << text(trace,"targetHwnd")
             << "<br>마지막 캡처 HWND " << text(trace,"surfaceHwnd","—")
             << " &nbsp;·&nbsp; 마지막 입력 HWND " << text(trace,"lastInputHwnd","—");
         if (field(trace,"uniformFile")=="capture_uniform.png")
-            out << "<br><a href='capture_uniform.png'>가림을 적용한 첫 단색 캡처 보기</a>";
+            out << "<br><a href='capture_uniform.png'>첫 단색 캡처 보기</a>";
         out << "</div></section>";
     }
     const auto& trials=rows(data,"scenarios");
@@ -546,7 +553,7 @@ constexpr int MapW = 80, MapH = 60, TileW = 32, TileH = 20;
 constexpr int MaxCount = 1000000000;
 struct End { std::string phase, reason; };
 
-void require(bool valid, const char* error = "저장 경로 검증 실패 · 학습 자료를 확인하세요.") {
+void require(bool valid, const char* error = "ERR_ENGINE_PROFILE_INVALID") {
     if (!valid) throw std::runtime_error(error);
 }
 
@@ -575,7 +582,7 @@ std::string stamp() {
     std::lock_guard<std::mutex> lock(m);
     const auto now = std::time(nullptr);
     const auto* t = std::localtime(&now);
-    require(t != nullptr, "시스템 시간 확인 실패");
+    require(t != nullptr, "ERR_ENGINE_CLOCK");
     char result[32] = {};
     std::strftime(result, sizeof(result), "%Y-%m-%d_%H-%M-%S", t);
     return result;
@@ -588,16 +595,16 @@ std::string dump(const Json& j) {
 void writeFile(const fs::path& path, const char* data, std::size_t size) {
     auto part = path;
     part += ".part";
-    require(!fs::is_symlink(path) && !fs::is_symlink(part), "저장 파일 경로 오류");
+    require(!fs::is_symlink(path) && !fs::is_symlink(part), "ERR_ENGINE_OUTPUT_PATH");
     if (fs::exists(part)) {
-        require(fs::is_regular_file(part), "임시 파일 경로 오류");
+        require(fs::is_regular_file(part), "ERR_ENGINE_TEMP_PATH");
         fs::remove(part);
     }
     try {
         std::ofstream file(part, std::ios::binary | std::ios::trunc);
         file.write(data, static_cast<std::streamsize>(size));
         file.close();
-        if (!file) throw fs::filesystem_error("결과 파일 쓰기 실패",part,std::make_error_code(std::errc::io_error));
+        if (!file) throw fs::filesystem_error("ERR_ENGINE_WRITE_RESULT",part,std::make_error_code(std::errc::io_error));
         fs::rename(part, path);
     } catch (...) {
         std::error_code ignored;
@@ -612,7 +619,7 @@ bool isProfile(const fs::path& path) {
 
 void writeFile(const fs::path& path, const std::string& data) {
     // Never replace a recoverable v4 graph with a file too large for its reader.
-    if (isProfile(path)) require(data.size() <= ProfileBytes, "학습 파일 256 MiB 초과 · 기존 저장본을 유지합니다.");
+    if (isProfile(path)) require(data.size() <= ProfileBytes, "ERR_ENGINE_PROFILE_TOO_LARGE");
     writeFile(path, data.data(), data.size());
 }
 
@@ -629,11 +636,11 @@ template<typename Source> Json parse(Source&& input) {
     // Limit nesting even for a malformed cache or untrusted analysis response.
     try {
         return Json::parse(input, [](int depth, Json::parse_event_t, Json&) {
-            require(depth < 12, "JSON 중첩 한도 초과");
+            require(depth < 12, "ERR_ENGINE_JSON_DEPTH");
             return true;
         });
     } catch (const Json::exception&) {
-        throw std::runtime_error("JSON 형식 오류");
+        throw std::runtime_error("ERR_ENGINE_JSON_FORMAT");
     }
 }
 
@@ -668,7 +675,7 @@ Json readStored(const fs::path& file, bool desktop) {
     }
     std::string s(static_cast<std::size_t>(size), '\0');
     if (!stream.read(s.data(), static_cast<std::streamsize>(size)))
-        throw fs::filesystem_error("저장 파일 읽기 실패",file,std::make_error_code(std::errc::io_error));
+        throw fs::filesystem_error("ERR_ENGINE_READ_SAVED",file,std::make_error_code(std::errc::io_error));
     return parse(s);
 }
 
@@ -685,7 +692,7 @@ std::string programName(const std::string& path, bool desktop) {
 // programName() removes the final extension exactly once, including for names like a.exe.exe.
 std::string desktopLearningKey(const std::string& path, const std::string& title) {
     const auto exe=programName(path,true);
-    require(!exe.empty(),"대상 실행 파일 이름을 확인하세요.");
+    require(!exe.empty(),"ERR_ENGINE_TARGET_NAME");
     auto label=title;
     for (auto& c : label) {
         const auto b=static_cast<unsigned char>(c);
@@ -711,7 +718,7 @@ std::string desktopLearningKey(const std::string& path, const std::string& title
 }
 
 fs::path programDirectory(const fs::path& root, const std::string& name, bool desktop) {
-    require(!root.empty() && validName(name) && !fs::is_symlink(root), "프로그램 자료 폴더 이름 오류");
+    require(!root.empty() && validName(name) && !fs::is_symlink(root), "ERR_ENGINE_PROGRAM_NAME");
     auto dir = root / fs::u8path(name);
     if (desktop && fs::is_directory(root) && !fs::exists(dir)) {
         const auto key = programKey(name, true);
@@ -719,7 +726,7 @@ fs::path programDirectory(const fs::path& root, const std::string& name, bool de
             if (programKey(e.path().filename().u8string(), true) == key) { dir = e.path(); break; }
     }
     require(!fs::is_symlink(dir) && (!fs::exists(dir) || (fs::is_directory(dir) &&
-            fs::canonical(dir).parent_path() == fs::canonical(root))), "프로그램 자료 폴더 경로 오류");
+            fs::canonical(dir).parent_path() == fs::canonical(root))), "ERR_ENGINE_PROGRAM_PATH");
     return dir;
 }
 
@@ -749,7 +756,7 @@ void groupRecords(const fs::path& root, bool desktop, const std::string& name, b
         std::string header(8192, '\0');
         in.read(header.data(), static_cast<std::streamsize>(header.size()));
         if (!in.is_open() || in.bad())
-            throw fs::filesystem_error("이전 파일 읽기 실패",file,std::make_error_code(std::errc::io_error));
+            throw fs::filesystem_error("ERR_ENGINE_READ_LEGACY",file,std::make_error_code(std::errc::io_error));
         header.resize(static_cast<size_t>(in.gcount()));
         in.close();
         auto end = header.find(",\"nodes\":");
@@ -821,10 +828,10 @@ void prepareStorage(const fs::path& root, const fs::path& legacy, bool desktop) 
     static std::mutex upgrade;
     std::lock_guard<std::mutex> lock(upgrade);
     require(!root.empty() && !fs::is_symlink(root) && !fs::is_symlink(root.parent_path()),
-            "자료 폴더 경로 오류");
+            "ERR_ENGINE_DATA_PATH");
     if (fs::exists(root)) {
         require(fs::is_directory(root) && fs::canonical(root).parent_path() == fs::canonical(root.parent_path()),
-                "자료 폴더를 열 수 없습니다.");
+                "ERR_ENGINE_DATA_OPEN");
         return; // A missing program directory is a reset, never an import request.
     }
     fs::create_directories(root.parent_path());
@@ -835,16 +842,16 @@ void prepareStorage(const fs::path& root, const fs::path& legacy, bool desktop) 
     // Refuse redirected legacy trees. Do not scan other sites or other views.
     for (auto dir = legacy; dir != root.parent_path(); dir = dir.parent_path()) {
         require(dir.has_relative_path() && !fs::is_symlink(dir) && fs::is_directory(dir) &&
-                fs::canonical(dir).parent_path() == fs::canonical(dir.parent_path()), "이전 자료 폴더 경로 오류");
+                fs::canonical(dir).parent_path() == fs::canonical(dir.parent_path()), "ERR_ENGINE_LEGACY_PATH");
     }
     groupRecords(legacy,desktop,{},true);
     // Stage only program directories. A failed move can resume on the next launch.
     // Unidentified reports and invalid records stay in their original location.
     auto stage = legacy.parent_path() / root.filename();
     stage += ".moving";
-    require(!fs::is_symlink(stage), "자료 이전 폴더 경로 오류");
+    require(!fs::is_symlink(stage), "ERR_ENGINE_MIGRATION_PATH");
     fs::create_directory(stage);
-    require(fs::canonical(stage).parent_path() == fs::canonical(legacy.parent_path()), "자료 이전 폴더 경로 오류");
+    require(fs::canonical(stage).parent_path() == fs::canonical(legacy.parent_path()), "ERR_ENGINE_MIGRATION_PATH");
     std::vector<fs::path> programs;
     for (const auto& entry : fs::directory_iterator(legacy)) {
         if (entry.is_symlink() || !entry.is_directory()) continue;
@@ -865,7 +872,7 @@ void prepareStorage(const fs::path& root, const fs::path& legacy, bool desktop) 
     }
     for (const auto& dir : programs) {
         const auto dest = stage / dir.filename();
-        require(!fs::exists(dest) && !fs::is_symlink(dest), "이전 중 동일한 프로그램 폴더가 있습니다.");
+        require(!fs::exists(dest) && !fs::is_symlink(dest), "ERR_ENGINE_MIGRATION_CONFLICT");
         fs::rename(dir,dest);
     }
     fs::rename(stage,root);
@@ -1489,19 +1496,67 @@ struct ScreenBlock {
     ProgramBlock area;
     int depth, mask;
     Bytes fp;
+    Bytes tile{}; // Optional blank button patch for the post-input click only.
     bool applies(const Node& node, int topMask) const {
         return mask==topMask && depth==node.surface.depth && area.width==node.surface.width &&
                area.height==node.surface.height && area.popup==node.surface.popup && matches(fp,node.fp);
     }
+    // Older full-client captures had black rows at the top. A matching
+    // unmasked suffix may only *prohibit* a click, never authorize one.
+    // Leave the stored fingerprint and all full-screen cache identities intact.
+    bool prohibits(const Node& node,int topMask) const {
+        if (mask==topMask) return applies(node,topMask);
+        if (topMask!=0 || mask<=0 || mask>50 || area.width!=node.surface.width ||
+            area.height!=node.surface.height || depth!=node.surface.depth ||
+            area.popup!=node.surface.popup || fp.size()!=MapW*MapH*3 || fp.size()!=node.fp.size())
+            return false;
+        // A boundary bin may contain a mixture of visible and black pixels.
+        const int hidden=area.height*mask/100;
+        const int first=(hidden*MapH+area.height-1)/area.height;
+        const auto offset=first*MapW*3;
+        return std::equal(fp.begin()+offset,fp.end(),node.fp.begin()+offset);
+    }
     bool operator==(const ScreenBlock& b) const {
-        return area==b.area && depth==b.depth && mask==b.mask && fp==b.fp;
+        return area==b.area && depth==b.depth && mask==b.mask && fp==b.fp && tile==b.tile;
     }
 };
 
 struct ProgramBlocks {
     std::vector<ProgramBlock> all;
     std::vector<ScreenBlock> local;
-    bool operator==(const ProgramBlocks& b) const { return all==b.all && local==b.local; }
+    std::vector<ScreenBlock> keyboard, next;
+    // Display/edit recovery only. A focus tint on the saved K fields may
+    // split a learned screen into two images. Never relax the input preflight.
+    bool visible(const ScreenBlock& rule,const Node& n,int mask) const {
+        if (rule.applies(n,mask)) return true;
+        const auto& a=rule.area;
+        if (rule.mask!=mask || rule.depth!=n.surface.depth || a.width!=n.surface.width ||
+            a.height!=n.surface.height || a.popup!=n.surface.popup ||
+            rule.fp.size()!=MapW*MapH*3 || n.fp.size()!=rule.fp.size()) return false;
+        // Only a difference inside fields from the same blank picture is
+        // eligible for recovery. Exclusions stay tied to their own screen.
+        std::vector<const ProgramBlock*> fields;
+        for (const auto& k:keyboard)
+            if (k.mask==mask && k.depth==rule.depth && k.area.width==a.width &&
+                k.area.height==a.height && k.area.popup==a.popup && k.fp==rule.fp)
+                fields.push_back(&k.area);
+        if (fields.empty() || fields.size()>32) return false;
+        int changed=0;
+        for (int y=0;y<MapH;++y) for (int x=0;x<MapW;++x) {
+            const int i=(y*MapW+x)*3;
+            if (rule.fp[i]==n.fp[i] && rule.fp[i+1]==n.fp[i+1] && rule.fp[i+2]==n.fp[i+2]) continue;
+            if (++changed>MapW*MapH/5) return false;
+            if (std::none_of(fields.begin(),fields.end(),[&](const ProgramBlock* f) {
+                return (x+1)*a.width/MapW>f->left && x*a.width/MapW<f->right &&
+                       (y+1)*a.height/MapH>f->top && y*a.height/MapH<f->bottom;
+            })) return false;
+        }
+        return true;
+    }
+
+    bool operator==(const ProgramBlocks& b) const {
+        return all==b.all && local==b.local && keyboard==b.keyboard && next==b.next;
+    }
     bool operator!=(const ProgramBlocks& b) const { return !(*this==b); }
 };
 constexpr auto BlockFile = "blocked_regions.json";
@@ -1509,7 +1564,7 @@ constexpr std::size_t MaxBlocks = 1024;
 
 ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) {
     const auto file = dir / BlockFile;
-    require(!fs::is_symlink(file), "누름 금지 파일 경로 오류");
+    require(!fs::is_symlink(file), "ERR_ENGINE_BLOCK_PATH");
     if (!fs::exists(file)) return {};
     ProgramBlocks blocks;
     try {
@@ -1528,17 +1583,25 @@ ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) 
             return b;
         };
         for (const auto& row : rows) blocks.all.push_back(area(row));
-        if (data.contains("screenRegions")) {
-            const auto& local = data.at("screenRegions");
-            require(local.is_array() && local.size()+rows.size()<=MaxBlocks);
+        auto remaining=MaxBlocks-rows.size();
+        const auto loadScreenAreas=[&](const char* key, std::vector<ScreenBlock>& dest) {
+            if (!data.contains(key)) return;
+            const auto& local = data.at(key);
+            require(local.is_array() && local.size()<=remaining);
+            remaining-=local.size();
             for (const auto& row : local) {
                 const auto b=area(row);
                 const int depth=integer(row.at("depth")), mask=integer(row.at("mask"));
                 require(Surface{b.width,b.height,b.popup,depth}.valid() && mask>=0 && mask<=50 &&
                         b.top>=b.height*mask/100);
-                blocks.local.push_back({b,depth,mask,unhex(row.at("fp"),MapW*MapH*3)});
+                dest.push_back({b,depth,mask,unhex(row.at("fp"),MapW*MapH*3)});
+                if (&dest==&blocks.next && row.contains("buttonPatch"))
+                    dest.back().tile=unhex(row.at("buttonPatch"),TileW*TileH*3);
             }
-        }
+        };
+        loadScreenAreas("screenRegions",blocks.local);
+        loadScreenAreas("keyboardRegions",blocks.keyboard);
+        loadScreenAreas("nextRegions",blocks.next);
         if (copied) {
             // Only a copy already placed in this selected folder. Keep the original untouched.
             auto converted=data;
@@ -1547,24 +1610,30 @@ ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) 
             writeFile(file,dump(converted));
         }
     } catch (const std::exception&) {
-        throw std::runtime_error("프로그램 누름 금지 기록 확인 필요 · 입력 보류");
+        throw std::runtime_error("ERR_ENGINE_RULES_INVALID");
     }
     return blocks;
 }
 
 void saveBlocks(const fs::path& dir, const ProgramBlocks& blocks) {
-    require(blocks.all.size()+blocks.local.size()<=MaxBlocks, "누름 금지 영역 한도 도달");
+    require(blocks.all.size()+blocks.local.size()+blocks.keyboard.size()+blocks.next.size()<=MaxBlocks, "ERR_ENGINE_RULE_LIMIT");
     const auto area = [](const ProgramBlock& b) -> Json {
         return {{"width",b.width},{"height",b.height},{"popup",b.popup},
                 {"left",b.left},{"top",b.top},{"right",b.right},{"bottom",b.bottom}};
     };
     Json data={{"version",1},{"app",programKey(dir.filename().u8string(),true)},{"regions",Json::array()}};
     for (const auto& b : blocks.all) data["regions"].push_back(area(b));
-    for (const auto& b : blocks.local) {
-        auto row=area(b.area);
-        row.update({{"depth",b.depth},{"mask",b.mask},{"fp",hex(b.fp)}});
-        data["screenRegions"].push_back(std::move(row));
-    }
+    const auto writeAreas=[&](const char* key, const std::vector<ScreenBlock>& areas) {
+        for (const auto& b : areas) {
+            auto row=area(b.area);
+            row.update({{"depth",b.depth},{"mask",b.mask},{"fp",hex(b.fp)}});
+            if (!b.tile.empty()) row["buttonPatch"]=hex(b.tile);
+            data[key].push_back(std::move(row));
+        }
+    };
+    writeAreas("screenRegions",blocks.local);
+    writeAreas("keyboardRegions",blocks.keyboard);
+    writeAreas("nextRegions",blocks.next);
     writeFile(dir/BlockFile,dump(data));
 }
 
@@ -1600,7 +1669,7 @@ inline Json mapData(const fs::path& dir, bool desktop) {
     using std::string;
     const auto program = dir.filename().u8string();
     require(validName(program) && !fs::is_symlink(dir) && fs::is_directory(dir) &&
-            fs::canonical(dir).parent_path() == fs::canonical(dir.parent_path()), "플로우맵 경로 오류");
+            fs::canonical(dir).parent_path() == fs::canonical(dir.parent_path()), "ERR_ENGINE_FLOW_PATH");
     const auto base = fs::canonical(dir);
     const auto app = programKey(program, desktop);
     Json nodes = Json::array(), links = Json::array();
@@ -2481,6 +2550,7 @@ struct Session {
         Surface surface, owner;
         Bytes fp, pixels;
         bool png = false, stable = false;
+        long long clientId = 0;
     };
     std::deque<HistoryFrame> history;
     std::optional<HistoryFrame> frozen;
@@ -2498,6 +2568,59 @@ struct Session {
     std::deque<Node> nodes;
     std::vector<ScreenOutcomes> outcomes;
     ProgramBlocks blocks;
+    // The profile only contains geometry and blank screen identifiers.
+    // A delivery ticket and its current HWND never survive this run.
+    struct Binding {
+        ScreenBlock screen;
+        Surface owner;
+        long long clientId;
+        Bytes tile;
+        std::shared_ptr<KeyboardText> text;
+        bool queued=false;
+    };
+    std::vector<Binding> bindings;
+    // Rule identity is independent of the current focus colour and dispatch
+    // ticket. Answers and blank crops belong to the selected target, in RAM.
+    struct FieldAnswer {
+        ScreenBlock rule;
+        Surface owner;
+        long long client;
+        std::shared_ptr<const Bytes> blank;
+        std::shared_ptr<KeyboardText> value;
+    };
+    std::vector<FieldAnswer> localAnswers;
+    std::vector<FieldAnswer>& answers;
+    // Once a field is filled, only the pre-input frame can be displayed or
+    // archived until the operator leaves this form. Editing/removing a binding
+    // while paused must not reset the guard for any of the other fields.
+    std::vector<ProgramBlock> filled;
+    std::optional<HistoryFrame> beforeText;
+    // A durable arrow is a template. This permission is for one visit only.
+    struct NextClick {
+        ScreenBlock screen;
+        Surface owner;
+        long long clientId;
+        Bytes tile;
+    };
+    std::optional<NextClick> nextClick;
+    bool nextAttempted=false;
+    // A completed group stays consumed on the current screen. Protect its
+    // fields even while exploring other controls or displaying an owned popup.
+    struct FieldMark {
+        Bytes colours,strokes;
+    };
+    struct InputVisit {
+        HistoryFrame page; // geometry + fingerprint only
+        std::vector<ProgramBlock> fields;
+        std::vector<std::shared_ptr<const Bytes>> blanks;
+        std::vector<FieldMark> marks; // private reference tiles, never serialized
+        ProgramBlock button{};
+        bool shown=false,away=false;
+    };
+    std::vector<InputVisit> visits;
+    std::optional<Bytes> pendingTap;
+    bool replanAfterText=false;
+    bool formEdited=false;
     bool outcomesDirty = false;
     std::optional<std::pair<int,Action>> delivered;
     Image deliveredFrame;
@@ -2524,7 +2647,7 @@ struct Session {
         Json result={{"title",clean(cfg.windowTitle,260)},{"hostPid",std::to_string(d.hostPid)},
                      {"hostHwnd",std::to_string(d.hostHwnd)},{"targetPid",std::to_string(d.targetPid)},
                      {"targetHwnd",std::to_string(d.targetHwnd)},{"width",d.width},{"height",d.height},
-                     {"method",d.method}};
+                     {"method",d.method},{"virtualMouse",d.virtualMouse}};
         if (d.surface) result["surfaceHwnd"]=std::to_string(d.surface);
         if (d.lastInput) result["lastInputHwnd"]=std::to_string(d.lastInput);
         if (uniformSaved) result["uniformFile"]="capture_uniform.png";
@@ -2547,13 +2670,14 @@ struct Session {
             writeFile(st.folder/"capture_uniform.png",reinterpret_cast<const char*>(png.data()),png.size());
             uniformSaved=true;
         } catch (...) {
-            event("capture_failed",-1,-1,"capture_uniform.png",0,"단색 진단 PNG를 저장할 수 없습니다.");
+            event("capture_failed",-1,-1,"capture_uniform.png",0,"ERR_ENGINE_UNIFORM_SAVE");
             return;
         }
-        event("uniform_frame",-1,-1,"capture_uniform.png",0,"상단 가림 적용 · 분석과 입력에서 제외");
+        event("uniform_frame",-1,-1,"capture_uniform.png",0,"INFO_EVENT_UNIFORM");
     }
 
-    Session(const Config& c, const Hooks& h) : cfg(c), hooks(h) {
+    Session(const Config& c, const Hooks& h, std::vector<FieldAnswer>* shared=nullptr)
+        : cfg(c), hooks(h), answers(shared ? *shared : localAnswers) {
         duration = std::clamp(c.seconds, 1, 86400);
         st.speed = clampSpeed(c.speed);
         automatic = c.automatic;
@@ -2584,8 +2708,8 @@ struct Session {
 
     void poll() {
         if (stop()) {
-            if (cancelled) throw End{"stopped", "사용자 또는 긴급 정지"};
-            throw End{"done", "지정 시간 종료"};
+            if (cancelled) throw End{"stopped", "STOP_ENGINE_USER"};
+            throw End{"done", "DONE_ENGINE_TIME"};
         }
     }
 
@@ -2634,6 +2758,12 @@ struct Session {
     // Do not re-read the target when returning from an already closed dialog.
     void freezePages() {
         if (!pages.empty()) return;
+        if (beforeText) {
+            // Review only the pre-input frame, including for rule removal.
+            frozen=*beforeText;
+            pages.push_back(-1);
+            return;
+        }
         Image im;
         try { if (hooks.pauseCapture) im=hooks.pauseCapture(); }
         catch (const std::exception&) {
@@ -2644,7 +2774,8 @@ struct Session {
             Session probe(cfg,hooks);
             probe.root=root;
             probe.validateFrame(im);
-            frozen=HistoryFrame{probe.active,probe.root,fingerprint(im),std::move(im.rgb)};
+            require(protectInputs(im,probe.active,false),"ERR_ENGINE_FIELDS_NOT_EMPTY");
+            frozen=HistoryFrame{probe.active,probe.root,fingerprint(im),std::move(im.rgb),false,false,im.clientId};
             pages.push_back(-1);
         }
         for (int i=0; i<int(history.size()); ++i) {
@@ -2676,12 +2807,18 @@ struct Session {
         const auto& item=page(target);
         const auto& surface=item.surface;
         result.position=target;
-        result.screenName=target ? "이전 캡처" : frozen ? "현재 화면" : "최근 캡처";
-        if (surface.popup) result.screenName+=" · 팝업";
+        result.current=pages[target]<0 && !beforeText;
+        result.redraw=pages[target]<0 && beforeText.has_value();
+        if (surface.popup)
+            result.screenName=beforeText ? "INFO_ENGINE_PREVIEW_BEFORE_POPUP" :
+                target ? "INFO_ENGINE_PREVIEW_PREVIOUS_POPUP" : frozen ? "INFO_ENGINE_PREVIEW_CURRENT_POPUP" : "INFO_ENGINE_PREVIEW_RECENT_POPUP";
+        else
+            result.screenName=beforeText ? "INFO_ENGINE_PREVIEW_BEFORE" :
+                target ? "INFO_ENGINE_PREVIEW_PREVIOUS" : frozen ? "INFO_ENGINE_PREVIEW_CURRENT" : "INFO_ENGINE_PREVIEW_RECENT";
         if (item.png) {
             result.frame=hooks.decodePng(item.pixels);
             require(result.frame.width==surface.width && result.frame.height==surface.height,
-                    "저장한 화면을 읽을 수 없습니다.");
+                    "ERR_ENGINE_PREVIEW_READ");
         } else {
             result.frame.width=surface.width;
             result.frame.height=surface.height;
@@ -2694,7 +2831,7 @@ struct Session {
         Session probe(cfg,hooks);
         probe.root=root;
         probe.validateFrame(result.frame);
-        require(!item.png || fingerprint(result.frame)==item.fp,"저장한 화면이 일치하지 않습니다.");
+        require(!item.png || fingerprint(result.frame)==item.fp,"ERR_ENGINE_PREVIEW_MISMATCH");
         poll();
         // Pause can precede the first stable capture and restore(). Read old
         // rules without advancing the live session or marking any action tried.
@@ -2714,13 +2851,17 @@ struct Session {
         for (int i=0; i<int(graph.size()); ++i) {
             const auto& node=graph[i];
             if (!(node.surface==source.surface) || !matches(node.fp,source.fp)) continue;
-            source.fp = node.fp;
-            result.screenName+=" · "+number(i);
-            if (node.ready) result.screenName+=" "+node.label;
-            result.boxes = boxesFor(&node);
+            source = node;
+            // The learned picture can be similar to the frozen image without
+            // matching the one used for K. Use the actual preview for user rules.
+            source.fp=item.fp;
+            result.screenName=statusJoin(result.screenName,
+                statusMessage("INFO_ENGINE_PREVIEW_LABEL",node.ready ? number(i)+" "+node.label : number(i)));
+            result.boxes = boxesFor(&source);
             break;
         }
         if (result.boxes.empty()) result.boxes=boxesFor(&source);
+        result.nextAvailable=pages[target]<0 && canSelectNext(source);
         position=target;
         preview = std::move(source);
         return result;
@@ -2763,7 +2904,7 @@ struct Session {
             }
             if (!changed) return;
             db["manualOverlay"]=true;
-            require(readStored(file,true)==original,"경로 기록이 변경되었습니다. 다시 실행하세요.");
+            require(readStored(file,true)==original,"ERR_ENGINE_PATH_CHANGED");
             writeFile(file,dump(db));
         };
         if (global) {
@@ -2777,23 +2918,868 @@ struct Session {
         } else if (fs::exists(cacheFile)) convert(cacheFile);
     }
 
+    bool allowedField(const Node& n,const Action& a) const {
+        const auto unsafe=[&](const Node& src) {
+            for (const auto& b:boxesFor(&src))
+                if ((b.risk=="block" || b.minimize || b.maximize) &&
+                    b.left<=a.x && a.x<b.right && b.top<=a.y && a.y<b.bottom) return true;
+            return false;
+        };
+        if (unsafe(n)) return false;
+        for (const auto& node:nodes) if (node.surface==n.surface && matches(n.fp,node.fp) &&
+                                          unsafe(node)) return false;
+        return true;
+    }
+
+    std::size_t queuedCount() const {
+        return std::count_if(bindings.begin(),bindings.end(),[](const Binding& b){return b.queued;});
+    }
+
+    void queueForm(const Binding& anchor) {
+        Node form;
+        const auto& a=anchor.screen.area;
+        form.surface={a.width,a.height,a.popup,anchor.screen.depth};
+        form.fp=anchor.screen.fp;
+        for (auto& b:bindings)
+            b.queued=b.owner==anchor.owner && b.clientId==anchor.clientId &&
+                     b.screen.applies(form,cfg.mask);
+    }
+
+    // A changed light background may be focus. Large changes in foreground
+    // ink on a previously empty field merit a stop before appending text.
+    static bool suspectExistingText(const ScreenBlock& k,const Bytes& fp) {
+        const auto& a=k.area;
+        int ink=0;
+        for (int y=0;y<MapH;++y) for (int x=0;x<MapW;++x) {
+            if (x*a.width/MapW<a.left+1 || (x+1)*a.width/MapW>a.right-1 ||
+                y*a.height/MapH<a.top+1 || (y+1)*a.height/MapH>a.bottom-1) continue;
+            const int p=3*(y*MapW+x);
+            const int prior=int(k.fp[p])+k.fp[p+1]+k.fp[p+2];
+            const int live=int(fp[p])+fp[p+1]+fp[p+2];
+            if (std::min(prior,live)<420 && std::abs(prior-live)>135 && ++ink>=2) return true;
+        }
+        return false;
+    }
+
+    // Check for visible input before masking the frame for comparison. Ignore
+    // a uniform focus tint, border and narrow caret. Do not read back text.
+    bool visibleResponse(const Image& im,const ProgramBlock& r) const {
+        const auto& blank=beforeText->pixels;
+        const int margin=std::min({3,(r.right-r.left)/6,(r.bottom-r.top)/6});
+        int base=0,vote=0;
+        auto visit=[&](const auto& fn) {
+            for (int y=r.top+margin;y<r.bottom-margin;++y) {
+                auto p=(std::size_t(y)*im.width+r.left+margin)*3;
+                for (int x=r.left+margin;x<r.right-margin;++x,p+=3) {
+                    const int d=int(im.rgb[p])+2*im.rgb[p+1]+im.rgb[p+2]-
+                                int(blank[p])-2*blank[p+1]-blank[p+2];
+                    fn(x,d);
+                }
+            }
+        };
+        visit([&](int,int d) {
+            if (!vote) base=d;
+            vote+=std::abs(d-base)<48 ? 1 : -1;
+        });
+        int lo=r.right,hi=-1,count=0;
+        visit([&](int x,int d) {
+            if (std::abs(d-base)<100) return;
+            lo=std::min(lo,x);hi=std::max(hi,x);++count;
+        });
+        return count>=5 && hi-lo>1;
+    }
+
+    bool playbackForms() const {
+        return cfg.systemMouse && !cfg.observeOnly && hooks.askValue && hooks.resumeAfterValue &&
+               hooks.pauseRequest && hooks.paused && hooks.typeText && hooks.pauseAfterText && hooks.perform;
+    }
+    // Screen rules are durable. Only the selected target owns values. The prompt
+    // is a K1QC private overlay on the blank form, never a target capture.
+    std::shared_ptr<KeyboardText> askField(const Node& form,const Image& blank,
+                                          const Action& area,int index,int count) {
+        PauseResult r;
+        r.frame=blank;
+        r.current=true;
+        r.asking=true;
+        r.boxes=boxesFor(&form);
+        r.inputArea=area;
+        r.inputIndex=index;r.inputTotal=count;
+        r.screenName=statusMessage("INFO_ENGINE_TEXT_PROMPT",std::to_string(index),std::to_string(count));
+        st.reason=r.screenName;
+        poll();
+        pausedAt=Clock::now();
+        st.phase="paused";
+        hooks.askValue(std::move(r));
+        publish(true);
+        std::shared_ptr<KeyboardText> answer;
+        while (paused()) {
+            poll();
+            auto e=hooks.pauseRequest();
+            if (e.op==PauseEdit::Op::Value || e.op==PauseEdit::Op::DismissValue) {
+                if (e.op==PauseEdit::Op::Value && e.keyboard &&
+                    KeyboardText::valid(e.keyboard->value.data(),e.keyboard->value.size()))
+                    answer=std::move(e.keyboard);
+                break;
+            }
+            if (e.op!=PauseEdit::Op::None) break;
+            publish();
+            std::this_thread::sleep_for(20ms);
+        }
+        pausedTime+=Clock::now()-*pausedAt;
+        pausedAt.reset();
+        poll();
+        if (!answer || !paused()) {
+            holdKeyboard("INFO_ENGINE_TEXT_CANCELLED");
+            return {};
+        }
+        hooks.resumeAfterValue();
+        st.phase="running";
+        st.reason="INFO_ENGINE_FIELD_CHECK";
+        publish(true);
+        return answer;
+    }
+
+    bool formHere(const Node& page) const {
+        const auto onPage=[&](const ScreenBlock& b){return blocks.visible(b,page,cfg.mask);};
+        return std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),onPage) ||
+               std::any_of(blocks.next.begin(),blocks.next.end(),onPage);
+    }
+
+    static Bytes cropField(const Image& im,const ProgramBlock& a) {
+        const int stride=(a.right-a.left)*3;
+        Bytes pixels(std::size_t(stride)*(a.bottom-a.top));
+        for (int y=a.top;y<a.bottom;++y)
+            std::copy_n(im.rgb.data()+(std::size_t(y)*im.width+a.left)*3,stride,
+                        pixels.data()+std::size_t(y-a.top)*stride);
+        return pixels;
+    }
+
+    static bool sameBlank(const Image& im,const ProgramBlock& a,const Bytes& reference) {
+        Image field;
+        field.width=a.right-a.left; field.height=a.bottom-a.top;
+        field.rgb=cropField(im,a);
+        if (reference==field.rgb) return true;
+        const int w=field.width,h=field.height;
+        normalizeFocus(field,{w,h,false,0,0,w,h},reference);
+        // Only a thin caret can move inside an otherwise unchanged field.
+        int left=w,right=-1;
+        const int margin=std::min({3,w/6,h/6});
+        for (int y=margin;y<h-margin;++y) for (int x=margin;x<w-margin;++x) {
+            const auto p=(std::size_t(y)*w+x)*3;
+            int diff=0;
+            for (int c=0;c<3;++c) diff+=std::abs(int(reference[p+c])-field.rgb[p+c]);
+            if (diff<48) continue;
+            left=std::min(left,x);right=std::max(right,x);
+            if (right-left>1) return false;
+        }
+        return true;
+    }
+
+    bool consumed() const {
+        return std::any_of(visits.begin(),visits.end(),[](const auto& v){return v.shown;});
+    }
+    bool reserved(const Action& a) const {
+        for (const auto& v:visits) if (v.shown && v.page.surface==active) {
+            if (v.button.hits(active,a)) return true;
+            for (const auto& b:v.fields) if (b.hits(active,a)) return true;
+        }
+        return false;
+    }
+
+    // At most one ticket per visit. No learned action may submit the form.
+    // No gesture is sent until every independent K has a confirmed value.
+    bool handleSaved(const Image& im,const Bytes& fp,bool redraw=false) {
+        if (!playbackForms() || (!redraw && (beforeText || consumed())) || paused() ||
+            (blocks.keyboard.empty() && blocks.next.empty())) return false;
+        Node form;
+        form.surface=active;form.fp=fp;
+        if (!formHere(form)) return false;
+        auto hold=[&](const std::string& why) {
+            holdKeyboard(why);
+            return true;
+        };
+        if (!im.clientId || readBlocks(programDir)!=blocks)
+            return hold("ERR_ENGINE_FORM_CHANGED");
+        const auto onPage=[&](const ScreenBlock& b){return blocks.visible(b,form,cfg.mask);};
+        std::vector<const ScreenBlock*> keys;
+        const ScreenBlock* next=nullptr;
+        for (const auto& b:blocks.next) if (onPage(b)) {
+            if (next || !allowedNext(form,b.area.box(active)))
+                return hold("ERR_ENGINE_NEXT_CONFLICT");
+            next=&b;
+        }
+        for (const auto& k:blocks.keyboard) if (onPage(k)) {
+            const auto& r=k.area;
+            if (suspectExistingText(k,fp))
+                return hold("ERR_ENGINE_FIELD_CLEAR");
+            if (!allowedField(form,r.box(active)))
+                return hold("ERR_ENGINE_FIELD_BLOCKED");
+            for (const auto* f:keys) {
+                const auto& b=f->area;
+                if (b.left<r.right && b.right>r.left && b.top<r.bottom && b.bottom>r.top)
+                    return hold("ERR_ENGINE_FIELD_OVERLAP");
+            }
+            keys.push_back(&k);
+        }
+        if (keys.empty()) return hold("ERR_ENGINE_NEXT_NO_FIELDS");
+        if (cfg.maxInputs>0 && cfg.maxInputs-st.actions<int(keys.size())+(next?1:0))
+            throw End{"done","DONE_ENGINE_INPUT_BUDGET"};
+        std::sort(keys.begin(),keys.end(),[](const ScreenBlock* a,const ScreenBlock* b) {
+            return a->area.top!=b->area.top ? a->area.top<b->area.top : a->area.left<b->area.left;
+        });
+        // Prepare all bindings privately. Dismissal drops the pending batch.
+        std::vector<Binding> draft;
+        std::vector<FieldAnswer> batch;
+        for (const auto* k:keys) {
+            const auto a=k->area.box(active);
+            auto tile=patch(im,a.x,a.y);
+            const auto saved=std::find_if(answers.begin(),answers.end(),[&](const FieldAnswer& entry){
+                if (!(entry.rule==*k) || !(entry.owner==root)) return false;
+                // An owned dialog may be recreated. Only reuse on an exact
+                // blank rule in this target, never on a changed main client.
+                return entry.client==im.clientId || (active.popup && k->fp==fp &&
+                       cropField(im,k->area)==*entry.blank);
+            });
+            std::shared_ptr<KeyboardText> text;
+            if (saved!=answers.end()) {
+                if (!sameBlank(im,k->area,*saved->blank))
+                    return hold("ERR_ENGINE_FIELD_MISMATCH");
+                text=saved->value;
+            } else {
+                text=askField(form,im,a,int(draft.size())+1,int(keys.size()));
+                if (!text) return true;
+            }
+            batch.push_back({*k,root,im.clientId,std::make_shared<Bytes>(cropField(im,k->area)),text});
+            draft.push_back({{k->area,active.depth,cfg.mask,fp},root,im.clientId,
+                             std::move(tile),std::move(text),true});
+        }
+        nextClick.reset();
+        if (next) {
+            const auto tap=next->area.box(active);
+            auto tile=patch(im,tap.x,tap.y);
+            if (!next->tile.empty() && !matches(next->tile,tile,true))
+                return hold("ERR_ENGINE_NEXT_MOVED");
+            nextClick=NextClick{{next->area,active.depth,cfg.mask,fp},root,im.clientId,std::move(tile)};
+        }
+        for (auto& field:batch) {
+            answers.erase(std::remove_if(answers.begin(),answers.end(),[&](const auto& entry){
+                return entry.rule==field.rule;
+            }),answers.end());
+            answers.push_back(std::move(field));
+        }
+        bindings=std::move(draft);
+        resumeKeyboard();
+        return true;
+    }
+
+    // A persistent K without this run's value cannot be silently omitted
+    // when another K arms the same form.
+    bool completeForm(const Node& form,const Surface& owner,long long client) const {
+        const auto queued=queuedCount();
+        const bool sent=beforeText && !queued;
+        std::size_t count=0;
+        for (const auto& k:blocks.keyboard) if (blocks.visible(k,form,cfg.mask)) {
+            if (!allowedField(form,k.area.box(form.surface))) return false;
+            ++count;
+            if (std::none_of(bindings.begin(),bindings.end(),[&](const Binding& b) {
+                return b.text && b.owner==owner && b.clientId==client && b.screen.area==k.area &&
+                    b.screen.applies(form,cfg.mask) && (sent ?
+                    std::find(filled.begin(),filled.end(),k.area)!=filled.end() : b.queued);
+            })) return false;
+        }
+        return count && count==(sent ? filled.size() : queued);
+    }
+
+    bool canSelectNext(const Node& form) const {
+        if (playbackForms() && !beforeText)
+            return frozen && frozen->clientId && std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),
+                [&](const ScreenBlock& k){return blocks.visible(k,form,cfg.mask);});
+        return hooks.perform && !cfg.observeOnly && frozen && frozen->clientId && (!nextAttempted || queuedCount()) &&
+            (beforeText || queuedCount()) && completeForm(form,frozen->owner,frozen->clientId);
+    }
+
+    bool allowedNext(const Node& form,const Action& target) const {
+        if (!allowedField(form,target)) return false;
+        for (const auto& k:blocks.keyboard) if (blocks.visible(k,form,cfg.mask)) {
+            const auto& r=k.area;
+            if (target.left<r.right && target.right>r.left &&
+                target.top<r.bottom && target.bottom>r.top) return false;
+        }
+        return true;
+    }
+
+    // Only replace pixels inside previously filled, explicitly selected fields.
+    // Everything else, including the next target, is checked against the blank
+    // form before each click. No intermediate frame enters the graph or history.
+    void concealFilled(Image& live) const {
+        if (!beforeText || !(beforeText->surface==active)) return;
+        for (const auto& b:filled) for (int y=b.top;y<b.bottom;++y) {
+            const auto at=(std::size_t(y)*live.width+b.left)*3;
+            std::copy_n(beforeText->pixels.data()+at,(b.right-b.left)*3,live.rgb.data()+at);
+        }
+    }
+
+    // Moving focus to a field can remove the pale highlight from a different
+    // field. Normalize a uniform light background change only, provided that
+    // its labels, icons and other foreground pixels still match. Never erase
+    // a later field just because its position was previously registered.
+    static void normalizeFocus(Image& live,const ProgramBlock& b,const Bytes& ref) {
+        const int w=b.right-b.left,h=b.bottom-b.top;
+        if (w<12 || h<12) return;
+        const auto visit=[&](int margin,const auto& fn) {
+            for (int y=b.top+margin;y<b.bottom-margin;++y) {
+                auto p=(std::size_t(y)*live.width+b.left+margin)*3;
+                for (int x=b.left+margin;x<b.right-margin;++x,p+=3)
+                    fn(p,x,y);
+            }
+        };
+        // Majority vote on the old/new background pair. A uniform image is
+        // insufficient evidence; both colors must belong to a light field.
+        std::size_t sample=0;
+        unsigned char tone[3]={};
+        int vote=0;
+        const auto background=[&](std::size_t p) {
+            for (int c=0;c<3;++c)
+                if (std::abs(int(ref[p+c])-ref[sample+c])>3 ||
+                    std::abs(int(live.rgb[p+c])-tone[c])>3) return false;
+            return true;
+        };
+        visit(3,[&](std::size_t p,int,int) {
+            if (!vote) {
+                sample=p;
+                std::copy_n(live.rgb.data()+p,3,tone);
+            }
+            vote+=background(p)?1:-1;
+        });
+        int difference=0;
+        for (int c=0;c<3;++c) {
+            const int prev=ref[sample+c],now=live.rgb[sample+c];
+            if (std::min(prev,now)<142 || std::abs(prev-now)>100) return;
+            difference+=std::abs(prev-now);
+        }
+        if (difference<12) return;
+        int flat=0,ink=0,changed=0;
+        visit(3,[&](std::size_t p,int,int) {
+            if (background(p)) {++flat;return;}
+            int contrast=0,nowContrast=0,delta=0;
+            for (int c=0;c<3;++c) {
+                contrast+=std::abs(int(ref[p+c])-ref[sample+c]);
+                nowContrast+=std::abs(int(live.rgb[p+c])-tone[c]);
+                delta+=std::abs(int(ref[p+c])-live.rgb[p+c]);
+            }
+            if (std::max(contrast,nowContrast)>120 && delta<48) ++ink;
+            if (delta>std::max(90,difference+30)) ++changed;
+        });
+        if (flat*2<(w-6)*(h-6) || ink<8 || changed>2*h) return;
+        // A few outline pixels and the caret can move with focus. Keep the
+        // entire foreground for the ordinary patch and screen comparisons.
+        visit(0,[&](std::size_t p,int x,int y) {
+            if (x>=b.left+3 && x<b.right-3 && y>=b.top+3 && y<b.bottom-3 && !background(p)) return;
+            std::copy_n(ref.data()+p,3,live.rgb.data()+p);
+        });
+    }
+
+    // A redraw edits the original empty form, never the live, possibly
+    // sensitive pixels. Check the full old fields, not just their centres.
+    // A thin caret may blink. A uniform focus tint can be normalised, but
+    // even a short value elsewhere in the field must not be appended to.
+    bool blankAgain(Image& live) const {
+        if (!beforeText || !(beforeText->surface==active) || beforeText->clientId!=live.clientId ||
+            !(beforeText->owner==root)) return false;
+        for (const auto& b:filled) {
+            normalizeFocus(live,b,beforeText->pixels);
+            int left=b.right,right=-1;
+            const int margin=std::min({3,(b.right-b.left)/6,(b.bottom-b.top)/6});
+            for (int y=b.top+margin;y<b.bottom-margin;++y) {
+                auto p=(std::size_t(y)*live.width+b.left+margin)*3;
+                for (int x=b.left+margin;x<b.right-margin;++x,p+=3) {
+                    int diff=0;
+                    for (int c=0;c<3;++c)
+                        diff+=std::abs(int(live.rgb[p+c])-beforeText->pixels[p+c]);
+                    if (diff<48) continue;
+                    left=std::min(left,x);
+                    right=std::max(right,x);
+                    if (right-left>1) return false;
+                }
+            }
+        }
+        return matches(beforeText->fp,fingerprint(live));
+    }
+
+    // Compare the form outside the text itself, tolerating a caret, a clock,
+    // a small notification or a soft keyboard below the field. Never treat
+    // a keypress as proof that the app accepted or submitted the value.
+    static bool formVisible(const HistoryFrame& blank,const std::vector<ProgramBlock>& fields,
+                            const Surface& s,const Bytes& fp) {
+        if (!(s==blank.surface) || fields.empty()) return false;
+        const auto& r=fields.front();
+        const auto& original=blank.fp;
+        if (matches(original,fp)) return true;
+        // Ignore the selected fields themselves. An error banner at the
+        // top or a soft keyboard below them does not dismiss the form.
+        int above=0,below=0,changedAbove=0,changedBelow=0;
+        for (int y=0; y<MapH; ++y) for (int x=0; x<MapW; ++x) {
+            const int top=y*s.height/MapH;
+            if (std::any_of(fields.begin(),fields.end(),[&](const ProgramBlock& box) {
+                return (x+1)*s.width/MapW>=box.left && x*s.width/MapW<box.right &&
+                    (y+1)*s.height/MapH>=box.top && top<box.bottom;
+            })) continue;
+            const int i=(y*MapW+x)*3;
+            const bool diff=std::abs(fp[i]-original[i])+std::abs(fp[i+1]-original[i+1])+
+                std::abs(fp[i+2]-original[i+2])>60;
+            if (top<=r.bottom+s.height/10) {++above; changedAbove+=diff;}
+            if (top>=r.top) {++below; changedBelow+=diff;}
+        }
+        return (above>0 && changedAbove*25<=above) ||
+            (below>MapW*MapH/5 && changedBelow*40<=below);
+    }
+
+    static FieldMark fieldMark(const Image& im,const ProgramBlock& b) {
+        const int w=b.right-b.left,h=b.bottom-b.top;
+        FieldMark result{reduce(im,b.left,b.top,w,h,TileW,TileH),Bytes(TileW*TileH)};
+        // Detect strokes before reducing the tile. Otherwise thin type can
+        // disappear when a field loses its focus colour after the click.
+        const int margin=std::min({3,w/6,h/6});
+        int histogram[256]={},bg=0;
+        auto scan=[&](const auto& fn) {
+            for (int y=margin;y<h-margin;++y) {
+                auto p=(std::size_t(y+b.top)*im.width+b.left+margin)*3;
+                for (int x=margin;x<w-margin;++x,p+=3)
+                    fn(x,y,(int(im.rgb[p])+2*im.rgb[p+1]+im.rgb[p+2])/4);
+            }
+        };
+        scan([&](int,int,int tone) {
+            ++histogram[tone];
+            if (histogram[tone]>histogram[bg]) bg=tone;
+        });
+        scan([&](int x,int y,int tone) {
+            if (std::abs(tone-bg)<64) return;
+            auto& count=result.strokes[(y*TileH/h)*TileW+x*TileW/w];
+            if (count<255) ++count;
+        });
+        return result;
+    }
+
+    static bool sameMark(const FieldMark& a,const FieldMark& b) {
+        if (matches(a.colours,b.colours,true)) return true;
+        int ink=0,common=0;
+        for (std::size_t i=0;i<a.strokes.size();++i) {
+            ink+=std::max(a.strokes[i],b.strokes[i]);
+            common+=std::min(a.strokes[i],b.strokes[i]);
+        }
+        return common>=5 && common*4>=ink*3;
+    }
+
+    // A result list can update around a field, a new page can replace the
+    // whole window, or a dialog can open. The normal tap observer handles
+    // all of them. Restore only known K pixels before any analysis or storage.
+    bool protectInputs(Image& im,const Surface& surface,bool live=true) {
+        if (visits.empty() && (!playbackForms() || blocks.keyboard.empty())) return true;
+        if (live) for (auto& v:visits) v.shown=false;
+        Node frame;
+        frame.fp=fingerprint(im);
+        frame.surface=surface;
+        const auto here=[&](const ScreenBlock& b){return blocks.visible(b,frame,cfg.mask);};
+        const bool registered=std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),here);
+        for (auto& v:visits) {
+            if (!(surface==v.page.surface) || v.page.clientId!=im.clientId) continue;
+            bool same=matches(v.page.fp,frame.fp);
+            if (registered && !same) {
+                // Even a small title change can identify a different saved screen.
+                Node saved;
+                saved.surface=surface; saved.fp=v.page.fp;
+                same=std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),[&](const ScreenBlock& k){
+                    return here(k) && blocks.visible(k,saved,cfg.mask);
+                });
+                if (!same) continue;
+            }
+            bool retained=false;
+            for (std::size_t i=0;i<v.fields.size();++i)
+                if (sameMark(v.marks[i],fieldMark(im,v.fields[i])) &&
+                    (!v.away || !sameBlank(im,v.fields[i],*v.blanks[i]))) {retained=true;break;}
+            if (v.away && !retained) continue;
+            if (!same && !retained && !formVisible(v.page,v.fields,surface,frame.fp)) continue;
+            if (live) v.shown=true;
+            for (std::size_t i=0;i<v.fields.size();++i) {
+                const auto& b=v.fields[i];
+                const int stride=(b.right-b.left)*3;
+                for (int y=b.top;y<b.bottom;++y)
+                    std::copy_n(v.blanks[i]->data()+std::size_t(y-b.top)*stride,stride,
+                                im.rgb.data()+(std::size_t(y)*im.width+b.left)*3);
+            }
+            return true;
+        }
+        // Never archive a prefilled return through the normal graph path.
+        if (registered && playbackForms()) for (const auto& k:blocks.keyboard) if (here(k)) {
+            if (suspectExistingText(k,frame.fp)) return false;
+            for (const auto& old:answers)
+                if (old.rule==k && !sameBlank(im,k.area,*old.blank)) return false;
+        }
+        return true;
+    }
+
+    void finishFields() {
+        filled.clear();
+        beforeText.reset();
+        nextClick.reset();
+        nextAttempted=false;
+        replanAfterText=true;
+    }
+
+    void holdKeyboard(const std::string& reason) {
+        st.reason=reason;
+        hooks.pauseAfterText();
+        poll();
+        if (!paused()) throw End{"stopped",reason};
+        st.phase="paused";
+        publish(true);
+    }
+
+    // Only for hand-off to the operator (no arrow or uncertain delivery).
+    // A successful tap never enters this path.
+    void checkManualCompletion() {
+        Node original;
+        original.surface=beforeText->surface;
+        original.fp=beforeText->fp;
+        const bool removed=std::none_of(blocks.keyboard.begin(),blocks.keyboard.end(),
+            [&](const ScreenBlock& b){return b.applies(original,cfg.mask);});
+        Bytes previous;
+        Surface prior;
+        long long client=0;
+        for (int i=0;i<2;++i) {
+            std::this_thread::sleep_for(100ms);
+            poll();
+            if (paused()) return;
+            Image im;
+            try {
+                im=hooks.capture();
+                validateFrame(im);
+            } catch (const std::exception&) {
+                poll();
+                holdKeyboard("INFO_ENGINE_CHECK_TARGET");
+                return;
+            }
+            const auto fp=fingerprint(im);
+            if (!im.clientId || (i && (client!=im.clientId || !(prior==active) || !matches(previous,fp))) ||
+                (!(removed && blankAgain(im)) && formVisible(*beforeText,filled,active,fp))) {
+                holdKeyboard(removed ? "INFO_ENGINE_CLEAR_OR_CLOSE" :
+                    nextAttempted ? "INFO_ENGINE_VERIFY_CLICK" :
+                    "INFO_ENGINE_SET_NEXT");
+                return;
+            }
+            previous=fp;prior=active;client=im.clientId;
+        }
+        finishFields();
+        if (cfg.maxInputs>0 && st.actions>=cfg.maxInputs) throw End{"done","DONE_ENGINE_INPUT_LIMIT"};
+    }
+
+    void clickAfterText() {
+        // Consume this permission before any platform call, even on an error.
+        const auto choice=std::move(*nextClick);
+        nextClick.reset();
+        outlines();
+        if (cfg.maxInputs>0 && st.actions>=cfg.maxInputs) throw End{"done","DONE_ENGINE_INPUT_LIMIT"};
+        auto tap=choice.screen.area.box(beforeText->surface);
+        tap.label="입력 후 클릭";
+        tap.risk="safe";
+        tap.x2=tap.x; tap.y2=tap.y;
+        InputVisit visit;
+        visit.page.surface=beforeText->surface;
+        visit.page.clientId=beforeText->clientId;
+        visit.page.fp=beforeText->fp;
+        visit.fields=filled;
+        visit.button=choice.screen.area;
+        bool unchanged=false;
+        try {
+            int confirmed=0;
+            for (int i=0;i<8 && confirmed<2;++i) {
+                std::this_thread::sleep_for(100ms);
+                poll();
+                require(!paused());
+                auto live=hooks.capture();
+                validateFrame(live);
+                require(choice.clientId && live.clientId==choice.clientId && choice.owner==root &&
+                        beforeText->clientId==live.clientId && beforeText->surface==active);
+                if (playbackForms() && std::any_of(filled.begin(),filled.end(),
+                    [&](const ProgramBlock& b){return !visibleResponse(live,b);})) {
+                    unchanged=true;confirmed=0;continue;
+                }
+                unchanged=false;
+                Node original;
+                original.surface=visit.page.surface;original.fp=visit.page.fp;
+                if (confirmed==1) for (const auto& b:filled) {
+                    visit.marks.push_back(fieldMark(live,b));
+                    const auto saved=std::find_if(answers.begin(),answers.end(),[&](const auto& item){
+                        return item.rule.area==b && item.client==live.clientId &&
+                            blocks.visible(item.rule,original,cfg.mask);
+                    });
+                    if (saved!=answers.end()) visit.blanks.push_back(saved->blank);
+                    else {
+                        Image blank;
+                        blank.width=active.width; blank.height=active.height; blank.rgb=beforeText->pixels;
+                        visit.blanks.push_back(std::make_shared<Bytes>(cropField(blank,b)));
+                    }
+                }
+                concealFilled(live);
+                Node form;
+                form.surface=active;
+                form.fp=fingerprint(live);
+                require(choice.screen.applies(form,cfg.mask) && matches(form.fp,beforeText->fp) &&
+                        matches(choice.tile,patch(live,tap.x,tap.y),true) && allowedNext(form,tap) &&
+                        completeForm(form,root,live.clientId));
+                ++confirmed;
+            }
+            require(confirmed==2);
+            require(readBlocks(programDir)==blocks && (!hooks.prepareInput || hooks.prepareInput()));
+            poll();
+            require(!paused());
+            nextAttempted=true;
+            hooks.perform(tap);
+        } catch (const End&) { throw; }
+        catch (...) {
+            poll();
+            const auto reason=unchanged ? "ERR_ENGINE_FIELD_UNCHANGED" :
+                nextAttempted ? "ERR_ENGINE_NEXT_UNCONFIRMED" :
+                "ERR_ENGINE_NEXT_HELD";
+            event("keyboard_held",-1,-1,tap.label,0,reason);
+            holdKeyboard(reason);
+            return;
+        }
+        ++st.actions;
+        event("keyboard_next",-1,-1,tap.label,0,"INFO_EVENT_FOLLOWUP");
+        visits.erase(std::remove_if(visits.begin(),visits.end(),[&](const auto& old){
+            return old.page.surface==visit.page.surface && old.fields==visit.fields &&
+                (matches(old.page.fp,visit.page.fp) || old.page.clientId!=visit.page.clientId);
+        }),visits.end());
+        visits.push_back(std::move(visit));
+        pendingTap=beforeText->fp;
+        finishFields();
+        st.reason="INFO_ENGINE_NEXT_CHECK";
+        publish(true);
+    }
+
+    // Called only on the worker, outside paused time. No wait()/capture()
+    // recursion, no model analysis, snapshots or navigation learning here.
+    void resumeKeyboard() {
+        poll();
+        if (beforeText && !queuedCount()) {
+            if (nextClick) clickAfterText();
+            else checkManualCompletion();
+            return;
+        }
+        const auto anchor=std::find_if(bindings.begin(),bindings.end(),[](const Binding& b){return b.queued;});
+        if (anchor==bindings.end()) return;
+        Node form;
+        const auto& box=anchor->screen.area;
+        form.surface={box.width,box.height,box.popup,anchor->screen.depth};
+        form.fp=anchor->screen.fp;
+        if (!completeForm(form,anchor->owner,anchor->clientId)) {
+            nextClick.reset();
+            holdKeyboard("INFO_ENGINE_MISSING_VALUES");
+            return;
+        }
+        std::vector<const Binding*> pending;
+        for (auto& b:bindings) if (std::exchange(b.queued,false)) pending.push_back(&b);
+        if (pending.empty()) return;
+        require(hooks.typeText && hooks.pauseAfterText,"ERR_ENGINE_TEXT_UNAVAILABLE");
+        std::sort(pending.begin(),pending.end(),[](const Binding* a,const Binding* b) {
+            const auto& x=a->screen.area;
+            const auto& y=b->screen.area;
+            return x.top!=y.top ? x.top<y.top : x.left<y.left;
+        });
+        // Never intentionally leave a partially filled form at the input cap.
+        if (cfg.maxInputs>0 && cfg.maxInputs-st.actions<int(pending.size())+(nextClick ? 1 : 0))
+            throw End{"done","DONE_ENGINE_INPUT_BUDGET"};
+        const bool redrawing=beforeText.has_value();
+        bool attempted=false;
+        try {
+            filled.reserve(pending.size());
+            for (std::size_t index=0;index<pending.size();++index) {
+                const auto& b=*pending[index];
+                require(b.text && readBlocks(programDir)==blocks);
+                Action tap;
+                for (int i=0;i<2;++i) {
+                    std::this_thread::sleep_for(100ms);
+                    poll();
+                    require(!paused());
+                    auto live=hooks.capture();
+                    validateFrame(live);
+                    require(root==b.owner && b.clientId==live.clientId && live.clientId &&
+                            active==Surface{b.screen.area.width,b.screen.area.height,
+                                            b.screen.area.popup,b.screen.depth});
+                    if (!index && redrawing && !blankAgain(live)) {
+                        // Keep the new draft and private guard intact. Another
+                        // Continue still performs both fresh checks before typing.
+                        for (auto& entry:bindings)
+                            entry.queued=std::find(pending.begin(),pending.end(),&entry)!=pending.end();
+                        holdKeyboard("INFO_ENGINE_CLEAR_FIELDS");
+                        return;
+                    }
+                    if (index) {
+                        require(beforeText && beforeText->clientId==live.clientId && beforeText->surface==active);
+                        concealFilled(live);
+                        for (std::size_t j=index;j<pending.size();++j)
+                            normalizeFocus(live,pending[j]->screen.area,beforeText->pixels);
+                    }
+                    Node screen;
+                    screen.surface=active;
+                    screen.fp=fingerprint(live);
+                    require(b.screen.applies(screen,cfg.mask));
+                    // Validate the entire set before the very first delivery,
+                    // then authorize the next field again on a fresh capture.
+                    const auto check=[&](const Binding& field) {
+                        const auto target=field.screen.area.box(active);
+                        require(field.text && field.clientId==live.clientId && root==field.owner &&
+                                field.screen.applies(screen,cfg.mask) &&
+                                matches(field.tile,patch(live,target.x,target.y),true) &&
+                                allowedField(screen,target));
+                        return target;
+                    };
+                    if (!index)
+                        for (std::size_t j=1;j<pending.size();++j) check(*pending[j]);
+                    tap=check(b);
+                    if (!index && i==1 && !redrawing)
+                        beforeText=HistoryFrame{active,root,std::move(screen.fp),std::move(live.rgb),
+                                                false,false,live.clientId};
+                }
+                require(!hooks.prepareInput || hooks.prepareInput());
+                poll();
+                require(!paused());
+                tap.label="사용자 지정 텍스트입력";
+                tap.risk="safe";
+                tap.x2=tap.x; tap.y2=tap.y;
+                if (!index && redrawing) {
+                    filled.clear();
+                    nextAttempted=false;
+                }
+                attempted=true;
+                hooks.typeText(tap,b.text->value);
+                ++st.actions;
+                filled.push_back(b.screen.area);
+                delivered.reset();
+                deliveredFrame={};
+                event("keyboard_sent",-1,-1,"텍스트입력",0,
+                    statusMessage("INFO_EVENT_SENT",std::to_string(index+1),std::to_string(pending.size())));
+            }
+        } catch (const End&) {
+            throw;
+        } catch (...) {
+            // Once even one click may have reached the target, stop. Never
+            // retry an uncertain field or inspect a partially filled form.
+            poll();
+            if (attempted && hooks.diagnostics && hooks.diagnostics->virtualMouse)
+                throw End{"stopped","ERR_TEXT_FOCUS_INTERRUPTED"};
+            if (attempted) throw End{"stopped","ERR_TEXT_INTERRUPTED"};
+            if (!redrawing) beforeText.reset();
+            nextClick.reset();
+            for (auto& b:bindings)
+                if (std::find(pending.begin(),pending.end(),&b)!=pending.end()) b.text.reset();
+            bindings.erase(std::remove_if(bindings.begin(),bindings.end(),
+                           [](const Binding& b){return !b.text;}),bindings.end());
+            const std::string reason="ERR_ENGINE_TEXT_HELD";
+            event("keyboard_held",-1,-1,"",0,reason);
+            holdKeyboard(reason);
+            return;
+        }
+        if (nextClick) clickAfterText();
+        else holdKeyboard(statusMessage("INFO_ENGINE_FIELDS_FILLED",std::to_string(filled.size())));
+    }
+
+    void previewOutlines() {
+        // Never project a historical dialog's controls onto the live owner.
+        if (!frozen) outlines();
+        else if (hooks.outline) {
+            const auto live=std::find_if(nodes.begin(),nodes.end(),[&](const Node& n) {
+                return n.surface==frozen->surface && matches(n.fp,frozen->fp);
+            });
+            if (live!=nodes.end()) {
+                marked=&*live;
+                auto current=*live;
+                current.fp=frozen->fp;
+                hooks.outline(boxesFor(&current));
+            }
+            else {
+                Node visible;
+                visible.surface=frozen->surface;
+                visible.fp=frozen->fp;
+                marked=nullptr;
+                // A pause may precede restore(). Preserve the probe's learned
+                // controls rather than momentarily dropping every other marker.
+                if (preview->surface==visible.surface && matches(preview->fp,visible.fp))
+                    hooks.outline(boxesFor(&*preview));
+                else hooks.outline(boxesFor(&visible));
+            }
+        }
+    }
+
+    // Keep the per-screen target after its transient click has been consumed.
+    PauseResult saveNext(const ProgramBlock& region,bool remove) {
+        const auto& surface=preview->surface;
+        require(paused() && position==0 && !pages.empty() && pages.front()<0 && frozen,
+                "ERR_ENGINE_CURRENT_ONLY");
+        poll();
+        auto updated=blocks;
+        auto& targets=updated.next;
+        const auto match=[&](const ScreenBlock& b) {
+            return blocks.visible(b,*preview,cfg.mask) && (!remove || b.area==region);
+        };
+        targets.erase(std::remove_if(targets.begin(),targets.end(),match),targets.end());
+        std::optional<NextClick> ticket;
+        if (remove) {
+            require(targets.size()<blocks.next.size() || (nextClick && match(nextClick->screen)),
+                    "ERR_ENGINE_NEXT_SELECT_ARROW");
+        } else {
+            require(canSelectNext(*preview),"ERR_ENGINE_NEXT_REQUIRE_FIELD");
+            const auto tap=region.box(surface);
+            require(allowedNext(*preview,tap),"ERR_ENGINE_NEXT_BLOCKED");
+            Image blank;
+            blank.width=surface.width; blank.height=surface.height;
+            blank.rgb=frozen->pixels;
+            ticket=NextClick{{region,surface.depth,cfg.mask,frozen->fp},frozen->owner,
+                             frozen->clientId,patch(blank,tap.x,tap.y)};
+            if (playbackForms()) {
+                ticket->screen.tile=ticket->tile;
+                targets.push_back(ticket->screen);
+            }
+        }
+        poll();
+        require(paused() && readBlocks(programDir)==blocks,"ERR_ENGINE_RULES_CHANGED");
+        if (updated!=blocks) saveBlocks(programDir,updated);
+        blocks=std::move(updated);
+        if (!remove || (nextClick && match(nextClick->screen))) nextClick=std::move(ticket);
+        if (!beforeText && playbackForms()) formEdited=true;
+        st.reason=remove ? "INFO_ENGINE_NEXT_REMOVED" :
+            beforeText && queuedCount() ? "INFO_ENGINE_NEXT_REFILL" :
+            beforeText ? "INFO_ENGINE_NEXT_ONCE" :
+            "INFO_ENGINE_NEXT_AFTER_TEXT";
+        previewOutlines();
+        preview.reset();
+        event(remove ? "manual_clear" : "manual_next",-1,-1,"입력 후 클릭",0,
+              remove ? "INFO_EVENT_REMOVED" : playbackForms() ? "INFO_EVENT_SCREEN" : "INFO_EVENT_ONCE");
+        publish(true);
+        return {{},{},st.reason,true};
+    }
+
     PauseResult savePreview(const PauseEdit& edit) {
-        require(preview.has_value(),"누름 금지 화면을 다시 여세요.");
+        require(preview.has_value(),"ERR_ENGINE_PREVIEW_REOPEN");
         const auto& area=edit.area;
         const auto& surface=preview->surface;
         require(area.kind=="tap" && area.left>=0 && area.top>=surface.height*cfg.mask/100 &&
                 area.left<=area.x && area.x<area.right && area.right<=surface.width &&
                 area.top<=area.y && area.y<area.bottom && area.bottom<=surface.height,
-                "가린 영역을 제외하고 대상 화면 안에서 선택하세요.");
+                "ERR_ENGINE_AREA_OUTSIDE");
         // Check for a deleted or replaced profile before modifying its rules.
         require(!fs::is_symlink(programDir.parent_path()) && !fs::is_symlink(programDir) &&
                 !fs::is_symlink(st.folder) && !fs::is_symlink(st.folder/"events.jsonl") &&
-                fs::is_regular_file(st.folder/"events.jsonl"),"실행 자료 폴더를 다시 확인하세요.");
+                fs::is_regular_file(st.folder/"events.jsonl"),"ERR_ENGINE_RUN_PATH");
         auto updated=readBlocks(programDir);
-        require(updated==blocks,"누름 금지 기록이 변경되었습니다. 다시 실행하세요.");
+        require(updated==blocks,"ERR_ENGINE_RULES_CHANGED");
         const auto region=ProgramBlock::from(surface,area);
         const bool all=edit.op==PauseEdit::Op::All;
         const bool clear=edit.op==PauseEdit::Op::Clear;
+        const bool keyboard=edit.op==PauseEdit::Op::Keyboard;
+        if (edit.op==PauseEdit::Op::Next || (clear && edit.removeScope==BlockScope::Next))
+            return saveNext(region,clear);
         // Match exactly the visible rectangle returned by boxesFor. A larger
         // overlapping area must never remove a smaller independent choice.
         const auto selected=[&](const ProgramBlock& b) {
@@ -2805,11 +3791,63 @@ struct Session {
         auto& program=updated.all;
         auto& local=updated.local;
         const auto onScreen=[&](const ScreenBlock& b) {
-            return b.applies(*preview,cfg.mask) && selected(b.area);
+            // Use the unmodified table even after std::remove_if or the
+            // subsequent move. Focus grouping depends on the other K areas.
+            return blocks.visible(b,*preview,cfg.mask) && selected(b.area);
         };
-        if (!all) program.erase(std::remove_if(program.begin(),program.end(),selected),program.end());
-        else if (std::none_of(program.begin(),program.end(),selected)) program.push_back(region);
-        if (all || clear) local.erase(std::remove_if(local.begin(),local.end(),onScreen),local.end());
+        const auto localHere=[&](const ScreenBlock& b) {
+            return selected(b.area) && (b.prohibits(*preview,cfg.mask) || blocks.visible(b,*preview,cfg.mask));
+        };
+        auto& fields=updated.keyboard;
+        std::optional<Binding> armed;
+        if (keyboard) {
+            require(hooks.typeText && hooks.pauseAfterText && !cfg.observeOnly && frozen && frozen->clientId &&
+                    position==0 && !pages.empty() && pages.front()<0,
+                    "ERR_ENGINE_FIELD_NOT_CURRENT");
+            require(playbackForms() || (edit.keyboard &&
+                    KeyboardText::valid(edit.keyboard->value.data(),edit.keyboard->value.size())),
+                    "ERR_ENGINE_TEXT_UNAVAILABLE");
+            require(allowedField(*preview,area),"ERR_ENGINE_FIELD_EXCLUDED");
+            for (const auto& field:fields) if (updated.visible(field,*preview,cfg.mask) && !selected(field.area)) {
+                const auto& r=field.area;
+                require(area.left>=r.right || area.right<=r.left || area.top>=r.bottom || area.bottom<=r.top,
+                        "ERR_ENGINE_FIELD_EXISTS");
+            }
+            Image frame;
+            frame.width=surface.width; frame.height=surface.height;
+            frame.rgb=frozen->pixels;
+            auto tap=region.box(surface);
+            require(allowedField(*preview,tap),"ERR_ENGINE_FIELD_CENTER_BLOCKED");
+            armed=Binding{{region,surface.depth,cfg.mask,frozen->fp},frozen->owner,frozen->clientId,
+                          patch(frame,tap.x,tap.y),edit.keyboard};
+        }
+        // K and 1 are screen-local, A is scaled to the current program. A
+        // different profile or scaling can place two rules at the same bounds.
+        // Remove only the marker picked by the operator, never all layers.
+        auto removeScope=edit.removeScope;
+        if (clear && removeScope==BlockScope::None) {
+            const bool k=std::any_of(fields.begin(),fields.end(),onScreen);
+            const bool global=std::any_of(program.begin(),program.end(),selected);
+            bool screen=std::any_of(local.begin(),local.end(),localHere);
+            for (const auto& row:outcomes) if (row.surface==surface && matches(row.fp,preview->fp))
+                for (const auto& entry:row.taps)
+                    if (entry.second=="user_blocked" && selected(ProgramBlock::from(surface,entry.first)))
+                        screen=true;
+            require(int(k)+int(global)+int(screen)==1,"ERR_ENGINE_RULE_AMBIGUOUS");
+            removeScope=k ? BlockScope::Keyboard : global ? BlockScope::Program : BlockScope::Screen;
+        }
+        const bool removeK=clear && removeScope==BlockScope::Keyboard;
+        const bool removeScreen=clear && removeScope==BlockScope::Screen;
+        const bool removeProgram=clear && removeScope==BlockScope::Program;
+        if (!clear || removeK)
+            fields.erase(std::remove_if(fields.begin(),fields.end(),onScreen),fields.end());
+        if (keyboard) {
+            fields.push_back(armed->screen);
+        } else if (all) {
+            if (std::none_of(program.begin(),program.end(),selected)) program.push_back(region);
+        } else if (!clear || removeProgram)
+            program.erase(std::remove_if(program.begin(),program.end(),selected),program.end());
+        if (all || removeScreen) local.erase(std::remove_if(local.begin(),local.end(),localHere),local.end());
         auto records=outcomes;
         bool legacy=false;
         for (auto& row : records) {
@@ -2818,15 +3856,15 @@ struct Session {
             taps.erase(std::remove_if(taps.begin(),taps.end(),[&](const auto& entry) {
                 if (entry.second!="user_blocked" || !selected(ProgramBlock::from(surface,entry.first))) return false;
                 legacy=true;
-                return all || clear;
+                return all || removeScreen;
             }),taps.end());
         }
-        if (!all && !clear && !legacy && std::none_of(local.begin(),local.end(),onScreen))
+        if (!keyboard && !all && !clear && !legacy && std::none_of(local.begin(),local.end(),localHere))
             local.push_back({region,surface.depth,cfg.mask,preview->fp});
-        const bool removeOld=legacy && (all || clear);
-        require(!clear || removeOld || updated!=blocks,"선택한 영역에 직접 지정한 누름 금지가 없습니다.");
+        const bool removeOld=legacy && (all || removeScreen);
+        require(!clear || removeOld || updated!=blocks,"ERR_ENGINE_RULE_NOT_FOUND");
         poll();
-        require(paused(),"일시정지 상태에서만 저장할 수 있습니다.");
+        require(paused(),"ERR_ENGINE_SAVE_REQUIRES_PAUSE");
         const bool removeGlobal=program.size()<blocks.all.size();
         if (removeGlobal || removeOld || local.size()<blocks.local.size()) separateLegacyRules(removeGlobal);
         Json db;
@@ -2836,14 +3874,14 @@ struct Session {
             prior.root={integer(identity.at("width")),integer(identity.at("height"))};
             prior.readOutcomes(db);
             require(savedOutcomes(prior.outcomes)==savedOutcomes(outcomes),
-                    "화면별 기록이 변경되었습니다. 다시 실행하세요.");
+                    "ERR_ENGINE_OUTCOMES_CHANGED");
             records.erase(std::remove_if(records.begin(),records.end(),
                 [](const ScreenOutcomes& row){return row.taps.empty();}),records.end());
             if (records.empty()) db.erase("outcomes");
             else db["outcomes"]=savedOutcomes(records);
         }
         poll();
-        require(paused() && readBlocks(programDir)==blocks,"누름 금지 기록이 변경되었습니다. 다시 실행하세요.");
+        require(paused() && readBlocks(programDir)==blocks,"ERR_ENGINE_RULES_CHANGED");
         if (updated!=blocks) saveBlocks(programDir,updated);
         if (removeOld) {
             // Store the new protection first on promotion. On a failed
@@ -2856,33 +3894,63 @@ struct Session {
             outcomes=std::move(records);
         }
         blocks=std::move(updated);
+        // A field edit or conflicting exclusion invalidates the old intent.
+        // Independent exclusions do not cancel the next click.
+        const bool hadNext=nextClick.has_value();
+        const auto removed=[&](const ScreenBlock& b) {
+            if (clear) return removeK && selected(b.area) && blocks.visible(b,*preview,cfg.mask);
+            if (onScreen(b)) return true;
+            const auto& r=b.area;
+            const Surface s{r.width,r.height,r.popup,b.depth};
+            const auto tap=r.box(s);
+            return programBlocked(blocks,s,tap) ||
+                (!keyboard && b.applies(*preview,cfg.mask) && region.hits(s,tap));
+        };
+        bindings.erase(std::remove_if(bindings.begin(),bindings.end(),
+            [&](const Binding& b){return removed(b.screen);}),bindings.end());
+        answers.erase(std::remove_if(answers.begin(),answers.end(),
+            [&](const auto& entry){return removed(entry.rule);}),answers.end());
+        if (playbackForms() && (armed || removeK)) formEdited=true;
+        if (armed && !playbackForms()) {
+            bindings.push_back(std::move(*armed));
+            queueForm(bindings.back());
+        }
         int source=-1;
+        const bool overlayChanged=!keyboard && !removeK;
         for (int i=0; i<int(nodes.size()); ++i) {
             auto& node=nodes[i];
-            applyOutcomes(node);
+            if (overlayChanged) applyOutcomes(node,false);
             if (node.surface==surface && node.fp==preview->fp) source=i;
         }
-        stats();
-        const auto scope=clear ? "누름 금지 해제" : all ? "모든 화면" : "현재 화면";
-        st.reason=clear ? "선택한 영역의 누름 금지를 해제했습니다." :
-            std::string(scope)+"에 누름 금지를 저장했습니다.";
-        // Never project a historical dialog's controls onto the live owner.
-        if (!frozen) outlines();
-        else if (hooks.outline) {
-            const auto live=std::find_if(nodes.begin(),nodes.end(),[&](const Node& n) {
-                return n.surface==frozen->surface && matches(n.fp,frozen->fp);
-            });
-            if (live!=nodes.end()) outlines(&*live);
-            else {
-                Node visible;
-                visible.surface=frozen->surface;
-                visible.fp=frozen->fp;
-                marked=nullptr;
-                hooks.outline(boxesFor(&visible));
-            }
+        if (overlayChanged) {
+            applyOutcomes(*preview,false);
+            stats();
         }
+        if (nextClick && (keyboard || removeK || !canSelectNext(*preview) ||
+            !allowedNext(*preview,nextClick->screen.area.box(surface)))) nextClick.reset();
+        const auto scope=clear ? "사용자영역 제거" : keyboard ? "텍스트입력" : all ? "모든 화면" : "현재 화면";
+        if (clear) {
+            const auto kind=removeK ? "K" : removeScreen ? "1" : "A";
+            st.reason=statusMessage("INFO_ENGINE_RULE_REMOVED",kind);
+            const auto remaining=boxesFor(&*preview);
+            for (const auto& b:remaining)
+                if (b.risk=="block" && b.scope==BlockScope::None &&
+                    b.left<=area.x && area.x<b.right && b.top<=area.y && area.y<b.bottom) {
+                    st.reason=statusMessage("INFO_ENGINE_RULE_AUTO_KEPT",kind);
+                    break;
+                }
+        } else if (keyboard && playbackForms()) {
+            st.reason="INFO_ENGINE_FIELD_SAVED";
+        } else if (keyboard) {
+            st.reason=statusMessage(beforeText ? "INFO_ENGINE_FIELDS_CLEAR" :
+                !canSelectNext(*preview) ? "INFO_ENGINE_FIELDS_REMAIN" : "INFO_ENGINE_FIELDS_MORE",
+                std::to_string(queuedCount()));
+        } else st.reason=all ? "INFO_ENGINE_BLOCK_ALL" : "INFO_ENGINE_BLOCK_CURRENT";
+        if (hadNext && !nextClick && !playbackForms())
+            st.reason=statusJoin(st.reason,"INFO_ENGINE_RESELECT_NEXT");
+        previewOutlines();
         preview.reset();
-        event(clear ? "manual_clear" : "manual_block",source,-1,scope,0,
+        event(clear ? "manual_clear" : keyboard ? "manual_keyboard" : "manual_block",source,-1,scope,0,
               "("+std::to_string(region.left)+", "+std::to_string(region.top)+") – ("+
               std::to_string(region.right)+", "+std::to_string(region.bottom)+")");
         publish(true);
@@ -2899,13 +3967,14 @@ struct Session {
         try {
             if (edit.op==Op::Open || edit.op==Op::Older || edit.op==Op::Newer ||
                 edit.op==Op::Latest || edit.op==Op::Popup) result=openPreview(edit.op);
-            else if (edit.op==Op::All || edit.op==Op::Screen || edit.op==Op::Clear) result=savePreview(edit);
-            else result.message="누름 금지 범위를 선택하세요.";
+            else if (edit.op==Op::All || edit.op==Op::Screen || edit.op==Op::Clear ||
+                     edit.op==Op::Keyboard || edit.op==Op::Next) result=savePreview(edit);
+            else result.message="ERR_ENGINE_RULE_TYPE";
         } catch (const fs::filesystem_error&) {
-            result.message="누름 금지 자료의 경로와 쓰기 권한을 확인하세요.";
+            result.message="ERR_ENGINE_RULE_ACCESS";
         } catch (const std::exception& e) {
             poll();
-            result.message=e.what();
+            result.message=safeStatus(e.what(),"ERR_ENGINE_RULE_EDIT");
         }
         hooks.pauseResult(std::move(result));
     }
@@ -2927,7 +3996,7 @@ struct Session {
                 preview.reset();
                 // The popup may have been visible only during the pause capture.
                 // A duplicate of the frozen frame was omitted from pages above.
-                if (frozen && frozen->owner==root && pages.size()>history.size())
+                if (!beforeText && frozen && frozen->owner==root && pages.size()>history.size())
                     addHistory(std::move(*frozen));
                 frozen.reset();
                 pages.clear();
@@ -2936,6 +4005,18 @@ struct Session {
                 pausedAt.reset();
                 st.phase = "running";
                 publish(true);
+                const bool edited=std::exchange(formEdited,false);
+                if (edited && playbackForms() && beforeText) {
+                    Image blank;
+                    blank.width=beforeText->surface.width;blank.height=beforeText->surface.height;
+                    blank.rgb=beforeText->pixels;blank.clientId=beforeText->clientId;
+                    active=beforeText->surface;
+                    if (!handleSaved(blank,beforeText->fp,true)) resumeKeyboard();
+                    if (paused()) continue;
+                } else if (beforeText || queuedCount()) {
+                    resumeKeyboard();
+                    if (paused()) continue;
+                } else if (edited && playbackForms()) replanAfterText=true;
             }
             publish();
             if (Clock::now() >= end) return;
@@ -2943,11 +4024,31 @@ struct Session {
         }
     }
 
+    // Preserve machine-readable fields in the run log. The HTML is static
+    // and uses the widget's display snapshot, including after a review edit.
+    void recordStatus(Json& row,const std::string& name,const std::string& value) const {
+        const auto code=statusCode(value);
+        if (!isStatusCode(code)) { row[name]=clean(value); return; }
+        const auto store=[&](const std::string& key,const std::string& v) {
+            row[key]=statusCode(v);
+            for (unsigned i=1;i<=2;++i) {
+                const auto arg=statusArg(v,i);
+                if (arg.empty()) break;
+                row[key+"Args"].push_back(arg);
+            }
+        };
+        store(name,value);
+        const auto more=statusNotice(value);
+        if (!more.empty()) store(name+"Notice",more);
+        if (!cfg.reportMessages.parts.empty()) row[name+"Text"]=cfg.reportMessages.display(value);
+    }
+
     void event(const std::string& status, int src = -1, int dst = -1,
                const std::string& label = "", int ms = 0, const std::string& detail = "") {
         Json e = {{"at",std::round(elapsed()*1000)/1000},{"src",src < 0 ? "" : number(src)},
                   {"dst",dst < 0 ? "" : number(dst)},{"label",clean(label)},{"ms",ms},
-                  {"speed",st.speed},{"status",status},{"detail",clean(detail)}};
+                  {"speed",st.speed},{"status",status}};
+        recordStatus(e,"detail",detail);
         if (hooks.diagnostics) {
             const auto& d=*hooks.diagnostics;
             if (status=="capture" || status=="uniform_frame" || status=="error") e["capture"]=captureTrace();
@@ -2955,6 +4056,7 @@ struct Session {
                 e["targetPid"]=std::to_string(d.targetPid);
                 e["surfaceHwnd"]=std::to_string(d.surface);
                 e["inputHwnd"]=std::to_string(d.lastInput);
+                e["virtualMouse"]=d.virtualMouse;
             }
         }
         if (activeGoal>=0) e["scenarioId"]=goals[activeGoal].info.id;
@@ -2962,7 +4064,7 @@ struct Session {
         recent.push_back(e);
         if (log.is_open()) {
             log << dump(e) << '\n' << std::flush;
-            require(bool(log), "이벤트 기록 실패");
+            require(bool(log), "ERR_ENGINE_EVENT_WRITE");
         }
     }
 
@@ -2980,11 +4082,32 @@ struct Session {
     // bx261224 Windows can disable the owner before an owned dialog paints, and
     // destroy the dialog before enabling its owner. Retry reads only. Never infer
     // an exit from visibility, or retry a protected frame or a delivered gesture.
-    static bool transientRead(const std::string& error) {
-        for (const char* code : {"[bounds]", "[switch]", "[target]", "[visibility]",
-                "[hidden]", "[covered]", "[overlay]", "[uniform]", "[copy]"})
-            if (error.rfind(code,0)==0) return true;
-        return false;
+    // Older capture hooks used bracket prefixes. Only the code determines
+    // whether a read may be retried, never its arguments or translated text.
+    static std::string captureCode(const std::string& reason) {
+        if (!reason.empty() && reason.front()=='[') {
+            static const std::pair<const char*,const char*> legacy[]={
+                {"[bounds]","ERR_CAPTURE_BOUNDS"}, {"[switch]","ERR_CAPTURE_SWITCH"},
+                {"[target]","ERR_CAPTURE_TARGET"}, {"[visibility]","ERR_CAPTURE_VISIBILITY"},
+                {"[hidden]","ERR_CAPTURE_HIDDEN"}, {"[covered]","ERR_CAPTURE_COVERED"},
+                {"[overlay]","ERR_CAPTURE_OVERLAY"}, {"[uniform]","ERR_CAPTURE_UNIFORM"},
+                {"[copy]","ERR_CAPTURE_COPY"}, {"[area]","ERR_CAPTURE_AREA"}
+            };
+            for (const auto& item:legacy)
+                if (reason.rfind(item.first,0)==0) return item.second;
+        }
+        const auto code=statusCode(reason);
+        return code.rfind("ERR_CAPTURE_SWITCH_",0)==0 ? "ERR_CAPTURE_SWITCH" : code;
+    }
+
+    static bool visibleTransition(const std::string& code) {
+        return code=="ERR_CAPTURE_SWITCH" || code=="ERR_CAPTURE_COVERED" || code=="ERR_CAPTURE_OVERLAY";
+    }
+
+    static bool transientRead(const std::string& code) {
+        return visibleTransition(code) || code=="ERR_CAPTURE_BOUNDS" || code=="ERR_CAPTURE_TARGET" ||
+               code=="ERR_CAPTURE_VISIBILITY" || code=="ERR_CAPTURE_HIDDEN" ||
+               code=="ERR_CAPTURE_UNIFORM" || code=="ERR_CAPTURE_COPY";
     }
 
     Image capture(bool afterTap = false) {
@@ -2995,6 +4118,11 @@ struct Session {
             try {
                 auto im=hooks.capture();
                 validateFrame(im);
+                if (!protectInputs(im,active)) {
+                    holdKeyboard("ERR_ENGINE_FIELD_CLEAR");
+                    wait();
+                    continue;
+                }
                 if (hooks.diagnostics) {
                     const auto& d=*hooks.diagnostics;
                     if (lastSurface!=d.surface || lastMethod!=d.method) {
@@ -3006,7 +4134,8 @@ struct Session {
                 }
                 return im;
             } catch (const std::exception& ex) {
-                if (std::string(ex.what()).rfind("[uniform]",0)==0) saveUniform();
+                const auto code=captureCode(ex.what());
+                if (code=="ERR_CAPTURE_UNIFORM") saveUniform();
                 poll();
                 if (cfg.systemMouse && hooks.targetClosed && hooks.targetClosed()) throw;
                 // The caller must record an actual minimizing click before restoring.
@@ -3014,21 +4143,18 @@ struct Session {
                         hooks.targetMinimized()) {
                     restoreWindow();
                     restoredHere=true;
-                    event("app_restored", -1, -1, "", 0, "캡처 전 대상 창 자동 복원");
+                    event("app_restored", -1, -1, "", 0, "INFO_EVENT_RESTORING");
                     continue;
                 }
-                const std::string reason=ex.what();
-                if (!cfg.systemMouse || cfg.observeOnly || !transientRead(reason)) throw;
+                if (!cfg.systemMouse || cfg.observeOnly || !transientRead(code)) throw;
                 // A verified surface behind an overlay or a changing owned popup
                 // can safely wait for the session timeout. Bound unverifiable loss.
-                const bool visibleTransition=reason.rfind("[switch]",0)==0 ||
-                    reason.rfind("[covered]",0)==0 || reason.rfind("[overlay]",0)==0;
-                if (!visibleTransition && elapsed()-startedAt>=5.) throw;
+                if (!visibleTransition(code) && elapsed()-startedAt>=5.) throw;
                 if (!retrying) {
                     retrying=true;
                     outlines();
-                    st.reason="본창과 팝업 전환 확인 중";
-                    event("switch_wait",-1,-1,"",0,ex.what());
+                    st.reason="INFO_ENGINE_WINDOW_SWITCH";
+                    event("switch_wait",-1,-1,"",0,safeStatus(ex.what(),code));
                     publish(true);
                 }
             }
@@ -3039,16 +4165,16 @@ struct Session {
     void validateFrame(const Image& im) {
         const Surface owner{im.rootWidth ? im.rootWidth : im.width, im.rootHeight ? im.rootHeight : im.height};
         if (cfg.systemMouse && im.popup && (im.width<64 || im.height<64))
-            throw std::runtime_error("[switch] 팝업 크기 확인 중");
+            throw std::runtime_error("ERR_CAPTURE_SWITCH_POPUP");
         if (!root.width) root = owner;
         active = {im.width, im.height, im.popup, im.popup ? std::max(1,im.popupDepth) : 0};
-        require(owner.valid() && root == owner && accepts(active), "대상 창 크기 또는 종류 변경");
-        require(im.rgb.size() == std::size_t(im.width)*im.height*3, "대상 화면 RGB 버퍼 오류");
+        require(owner.valid() && root == owner && accepts(active), "ERR_ENGINE_TARGET_CHANGED");
+        require(im.rgb.size() == std::size_t(im.width)*im.height*3, "ERR_ENGINE_RGB_SIZE");
         const int masked = im.height * cfg.mask / 100;
         // The adapter must blank the same rows in both RGB and any encoded PNG.
         const auto offset = std::size_t(masked)*im.width*3;
         if (offset && std::any_of(im.rgb.begin(), im.rgb.begin()+offset, [](unsigned char c){ return c != 0; }))
-            throw std::runtime_error("화면 가림 처리 실패");
+            throw std::runtime_error("ERR_ENGINE_MASK_MISMATCH");
         for (std::size_t i = offset+3; i < im.rgb.size(); i += 3) {
             for (int c = 0; c < 3; ++c)
                 if (std::abs(im.rgb[i+c]-im.rgb[offset+c]) >= 3) return;
@@ -3057,7 +4183,7 @@ struct Session {
             hooks.diagnostics->uniformSeen=true;
             hooks.diagnostics->uniform=im;
         }
-        throw std::runtime_error(cfg.systemMouse ? "[uniform] 가림 영역 밖의 화면이 단색입니다." : "빈 화면 또는 캡처 제한");
+        throw std::runtime_error(cfg.systemMouse ? "ERR_CAPTURE_UNIFORM" : "ERR_ENGINE_BLANK_CAPTURE");
     }
 
     // Only a recognized client may keep its map. A same-sized page can change
@@ -3076,32 +4202,48 @@ struct Session {
 
     Image stable(Bytes& fp, const Bytes* old = nullptr, bool afterTap = false) {
         const auto origin = active;
-        auto im = capture(afterTap);
+        auto im = capture(afterTap || pendingTap.has_value());
         fp = fingerprint(im);
         rememberFrame(im,fp);
         showRecognized(fp);
         auto deadline = Clock::now()-pausedTime+2s;
         bool settling=false;
+        bool observing=pendingTap.has_value();
         for (;;) {
             wait(110);
             const auto previous = active;
-            im = capture(afterTap);
+            im = capture(afterTap || pendingTap.has_value());
+            // A paused operator can add the arrow during wait(). Use the same
+            // observation budget as any ordinary tap, including no change.
+            if (!observing && pendingTap) {
+                observing=true;
+                deadline=Clock::now()-pausedTime+2s;
+            }
             auto next = fingerprint(im);
             rememberFrame(im,next);
             showRecognized(next);
             const bool expired = Clock::now()-pausedTime >= deadline;
-            if (previous == active && matches(fp, next) &&
-                (!old || !(origin == active) || !matches(*old, next) || expired)) {
+            const auto reference=pendingTap ? &*pendingTap : old;
+            const auto& source=pendingTap ? visits.back().page.surface : origin;
+            const bool changed=!reference || !(source==active) || !matches(*reference,next);
+            if (previous == active && matches(fp, next) && (changed || expired)) {
                 fp = std::move(next);
+                for (auto& v:visits) v.away=!v.shown;
+                if (pendingTap) {
+                    pendingTap.reset();
+                    if (changed) ++st.changes;
+                    event("resume",-1,-1,"입력 후 클릭",0,changed?"INFO_EVENT_CHANGED":"INFO_EVENT_SAME");
+                    if (cfg.maxInputs>0 && st.actions>=cfg.maxInputs) throw End{"done","DONE_ENGINE_INPUT_LIMIT"};
+                }
                 return im;
             }
             if (expired) {
-                require(cfg.systemMouse && !cfg.observeOnly, "화면이 안정되지 않아 입력 중지");
+                require(cfg.systemMouse && !cfg.observeOnly, "ERR_ENGINE_SCREEN_UNSTABLE");
                 // A valid but animating dialog is still inside the tracked client.
                 // Continue polling under the normal session deadline, without input.
                 if (!settling) {
                     settling=true;
-                    st.reason="화면 전환 중 · 안정된 화면 대기";
+                    st.reason="INFO_ENGINE_SCREEN_WAIT";
                     event("switch_wait",-1,-1,"",0,st.reason);
                     publish(true);
                 }
@@ -3137,7 +4279,7 @@ struct Session {
             n.captured = true;
         } catch (...) {
             n.captureFailed = true;
-            event("capture_failed", index, -1, name, 0, "PNG 인코더와 결과 폴더의 저장 공간을 확인하세요.");
+            event("capture_failed", index, -1, name, 0, "ERR_ENGINE_CAPTURE_SAVE");
         }
         rememberFrame(im,fp,true,n.captured ? std::move(png) : Bytes{});
         if (n.captured && hooks.onSnapshot) hooks.onSnapshot();
@@ -3269,10 +4411,25 @@ struct Session {
                             warning(tap,result=="app_minimized",result=="app_maximized");
                     }
                 }
-                for (const auto& b : blocks.local) if (b.applies(*node,cfg.mask))
+                for (const auto& b : blocks.local) if (b.prohibits(*node,cfg.mask))
                     rule(b.area.box(node->surface),BlockScope::Screen);
                 for (const auto& b : blocks.all) if (b.applies(node->surface))
                     rule(b.box(node->surface),BlockScope::Program);
+                for (const auto& b : blocks.keyboard) if (blocks.visible(b,*node,cfg.mask)) {
+                    const auto& a=b.area;
+                    boxes.push_back({a.left,a.top,a.right,a.bottom,"keyboard",false,false,
+                                     false,false,BlockScope::Keyboard});
+                }
+                for (const auto& b:blocks.next) if (blocks.visible(b,*node,cfg.mask)) {
+                    const auto& a=b.area;
+                    boxes.push_back({a.left,a.top,a.right,a.bottom,"next",false,false,
+                                     false,false,BlockScope::Next});
+                }
+                if (blocks.next.empty() && nextClick && nextClick->screen.applies(*node,cfg.mask)) {
+                    const auto& a=nextClick->screen.area;
+                    boxes.push_back({a.left,a.top,a.right,a.bottom,"next",false,false,
+                                     false,false,BlockScope::Next});
+                }
                 if (node->minimizeBox) warning(*node->minimizeBox, true, false);
                 if (node->maximizeBox) warning(*node->maximizeBox, false, true);
             }
@@ -3412,7 +4569,7 @@ struct Session {
         }
     }
 
-    void applyOutcomes(Node& node) const {
+    void applyOutcomes(Node& node,bool includeAutomatic=true) const {
         for (auto& a : node.actions) a.scope=BlockScope::None;
         const auto mark=[&](Candidate& a, const ProgramBlock& area, BlockScope scope) {
             a.scope=scope;
@@ -3426,12 +4583,15 @@ struct Session {
                     mark(a,ProgramBlock::from(node.surface,tap),BlockScope::Screen);
                     continue;
                 }
+                // Edits only project manual scopes over an immutable base.
+                // Reapplying exclude() would retire edges or reset flags.
+                if (!includeAutomatic) continue;
                 if (a.outcome=="app_closed" || (a.outcome=="app_minimized" && result=="popup_closed")) continue;
                 a.outcome = result;
                 if (result != "popup_closed") a.exclude(result == "app_minimized", result == "app_maximized");
             }
         }
-        for (const auto& b : blocks.local) if (b.applies(node,cfg.mask))
+        for (const auto& b : blocks.local) if (b.prohibits(node,cfg.mask))
             for (auto& a : node.actions) if (b.area.hits(node.surface,a))
                 mark(a,b.area,BlockScope::Screen);
         for (const auto& b : blocks.all) if (b.applies(node.surface))
@@ -3455,7 +4615,7 @@ struct Session {
             if (hit->second != "popup_closed" && (result == "popup_closed" || result == "user_blocked")) return false;
             *hit = {a,result};
         } else {
-            require(taps.size() < MaxActions*2, "버튼별 동작 기록 한도 도달");
+            require(taps.size() < MaxActions*2, "ERR_ENGINE_ACTION_LIMIT");
             taps.emplace_back(a,result);
         }
         return true;
@@ -3490,7 +4650,7 @@ struct Session {
         const auto& node = nodes.at(source);
         if (programBlocked(blocks,node.surface,button)) return;
         for (const auto& b : blocks.local)
-            if (b.applies(node,cfg.mask) && b.area.hits(node.surface,button)) return;
+            if (b.prohibits(node,cfg.mask) && b.area.hits(node.surface,button)) return;
         auto records = outcomes;
         if (!addOutcome(records,node,button,"user_blocked")) return;
         const auto file = fs::absolute(cacheFile), run = fs::absolute(st.folder);
@@ -3593,11 +4753,11 @@ struct Session {
         auto db=readStored(source,true);
         require(db.at("version")==Version && db.at("identity")==old &&
                 db.at("nodes").is_array() && !db.at("nodes").empty() && db.at("speed").is_number(),
-                "복사한 이전 학습 자료의 형식을 확인하세요.");
+                "ERR_ENGINE_PROFILE_COPY_FORMAT");
         db["identity"]=identity;
         require(!fs::exists(cacheFile) && !fs::is_symlink(cacheFile));
         writeFile(cacheFile,dump(db));
-        event("profile_copy",-1,-1,previous,0,"현재 크기와 상단 가림에 맞는 이전 학습 사본 변환");
+        event("profile_copy",-1,-1,previous,0,"INFO_EVENT_PROFILE");
     }
 
     void restore() {
@@ -3606,9 +4766,14 @@ struct Session {
         outcomes.clear();
         if (cfg.mode == "learn" && !cfg.systemMouse) return;
         if (!fs::exists(cacheFile)) {
+            // A legacy masked K/arrow is not a playable full-screen route.
+            const auto forCapture=[&](const ScreenBlock& b){return b.mask==cfg.mask;};
+            if (playbackForms() && cfg.scenarios.empty() &&
+                (std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),forCapture) ||
+                 std::any_of(blocks.next.begin(),blocks.next.end(),forCapture))) return;
             require(cfg.mode != "replay", cfg.systemMouse ?
-                "저장된 경로가 없습니다. 먼저 UI 탐색을 실행하세요." :
-                "이 대상·크기·가림 설정에 저장된 경로가 없습니다. 먼저 UI 탐색을 실행하세요.");
+                "ERR_ENGINE_PATH_MISSING" :
+                "ERR_ENGINE_SIZE_PATH_MISSING");
             return;
         }
         if (cfg.mode == "learn") {
@@ -3762,10 +4927,10 @@ struct Session {
     }
 
     void learn(int index, const Image& im, bool again = false) {
-        require(canLearn(), "저장된 화면과 불일치 · 재탐색 필요");
+        require(canLearn(), "ERR_ENGINE_SCREEN_MISMATCH");
         // Fresh report images have already signalled this capture.
         if ((again || !nodes[index].captured) && hooks.onSnapshot) hooks.onSnapshot();
-        st.reason = (again ? "막힌 화면 재분석 중 · " : "화면 분석 중 · ") + number(index);
+        st.reason = statusMessage(again ? "INFO_ENGINE_REANALYZE" : "INFO_ENGINE_ANALYZE",number(index));
         ++st.calls;
         publish(true);
         std::string response;
@@ -3784,11 +4949,11 @@ struct Session {
         }
         st.phase = "running";
         wait();
-        require(response.size() <= 65536, "화면 분석 응답 크기 초과");
+        require(response.size() <= 65536, "ERR_ENGINE_ANALYSIS_SIZE");
         const auto r = parse(response);
         const auto& actions = r.at("actions");
         require(r.at("screen").is_string() && actions.is_array() && actions.size() <= (cfg.systemMouse ? 64u : 32u),
-                "화면 분석 응답 형식 오류");
+                "ERR_ENGINE_ANALYSIS_FORMAT");
         Node& node = nodes[index];
         node.label = clean(r.at("screen"));
         const auto append = [&](Candidate a) {
@@ -3858,17 +5023,18 @@ struct Session {
         outlines(&node);
         dirty = true;
         stats();
-        std::string detail="후보 "+std::to_string(node.actions.size())+"개";
+        std::string detail=statusMessage("INFO_ENGINE_CANDIDATES",std::to_string(node.actions.size()));
         if (cfg.systemMouse) {
             const auto available=std::count_if(node.actions.begin(),node.actions.end(),
                 [](const Candidate& a){return a.allowed();});
-            detail="AI 응답 "+std::to_string(actions.size())+"개 · 화면 후보 "+std::to_string(node.actions.size())+
-                   "개 · 입력 가능 "+std::to_string(available)+"개";
+            detail=statusMessage("INFO_ENGINE_ANALYSIS_COUNTS",std::to_string(actions.size()),
+                                 std::to_string(node.actions.size()));
             node.idleReason.clear();
             if (node.actions.empty())
-                node.idleReason=actions.empty()?"[no_controls] 버튼 미인식":"[filtered] 유효한 좌표 또는 역할 없음";
-            else if (!available) node.idleReason="[filtered] 현재 입력 가능한 후보 없음";
-            if (!node.idleReason.empty()) detail+=" · "+node.idleReason;
+                node.idleReason=actions.empty()?"INFO_ENGINE_NO_CONTROLS":"INFO_ENGINE_FILTERED";
+            else if (!available) node.idleReason="INFO_ENGINE_NO_ACTIONS";
+            detail=statusJoin(detail,node.idleReason.empty() ?
+                statusMessage("INFO_ENGINE_AVAILABLE",std::to_string(available)) : node.idleReason);
         }
         event(again ? "recheck" : "analysis", index, -1, node.label, 0, detail);
         save();
@@ -3880,16 +5046,17 @@ struct Session {
     void resume(int& current, Image& im, Bytes& fp) {
         auto& node = nodes[current];
         const bool again = node.rechecked;
-        st.reason = again ? "화면 변화 대기 · " + number(current) : "다른 버튼 찾는 중 · " + number(current);
-        if (again && !node.idleReason.empty()) st.reason=node.idleReason+" · "+st.reason;
+        st.reason = statusMessage(again ? "INFO_ENGINE_WAIT_CHANGE" : "INFO_ENGINE_FIND_BUTTON",number(current));
+        if (again && !node.idleReason.empty()) st.reason=statusJoin(node.idleReason,st.reason);
         publish(true);
         if (again) wait(500);
         im = stable(fp);
+        if (replanAfterText) return;
         const int seen = locate(fp);
         if (seen != current) {
             const int next = seen < 0 ? add(fp) : seen;
             snapshot(next, im, fp);
-            event("resume", current, next, "", 0, "대기 중 화면 변경");
+            event("resume", current, next, "", 0, "INFO_EVENT_WAIT_CHANGED");
             current = next;
             if (nodes[next].ready) outlines(&nodes[next]);
             return;
@@ -3904,7 +5071,7 @@ struct Session {
             retry = true;
         }
         if (retry) {
-            event("resume", current, -1, "", 0, "변화 없던 후보 다시 탐색");
+            event("resume", current, -1, "", 0, "INFO_EVENT_RECHECK");
             dirty = true;
         }
         outlines(&node);
@@ -3946,7 +5113,7 @@ struct Session {
             goals.push_back(std::move(g));
         }
         require(!goals.empty() && goals.size()==requested.size(),
-                "선택한 시나리오가 변경되었거나 차단되었습니다. 목록에서 다시 선택하세요.");
+                "ERR_ENGINE_SCENARIO_CHANGED");
         randomizer.seed(static_cast<std::minstd_rand::result_type>(Clock::now().time_since_epoch().count()));
     }
 
@@ -3988,7 +5155,7 @@ struct Session {
             return reachable[goals[i].source] && verified(*goals[i].action);
         };
         if (activeGoal>=0 && !possible(activeGoal))
-            finishGoal("qa_stop","경로 차단 · 시나리오 재선택");
+            finishGoal("qa_stop","INFO_EVENT_BLOCKED");
         if (activeGoal<0) {
             // Random draw without replacement among reachable goals in each round.
             std::vector<int> choices;
@@ -4000,9 +5167,9 @@ struct Session {
             }
             if (choices.empty()) {
                 if (std::all_of(goals.begin(),goals.end(),[](const Goal& g){ return g.matches>0; }))
-                    throw End{"done","선택한 시나리오 완료 · 반복할 경로 없음"};
+                    throw End{"done","DONE_ENGINE_SCENARIO"};
                 if (cfg.systemMouse && (replanningQA || nodes[index].surface.popup)) return nullptr;
-                throw End{"stopped","현재 화면에서 선택한 시나리오로 이동할 경로가 없습니다."};
+                throw End{"stopped","STOP_ENGINE_NO_ROUTE"};
             }
             if (choices.size()>1)
                 choices.erase(std::remove(choices.begin(),choices.end(),lastGoal),choices.end());
@@ -4017,13 +5184,16 @@ struct Session {
     }
 
     Candidate* choose(int index) {
-        if (!cfg.scenarios.empty()) return chooseGoal(index);
+        if (!cfg.scenarios.empty()) {
+            auto a=chooseGoal(index);
+            return a && !reserved(*a) ? a : nullptr;
+        }
         if (canLearn()) for (auto& a:nodes[index].actions)
-            if (a.backdrop && a.allowed() && !a.count) return &a;
+            if (a.backdrop && a.allowed() && !reserved(a) && !a.count) return &a;
         // Prove the return path once, then explore the remaining dialog controls.
         if (nodes[index].surface.popup)
             for (auto& a : nodes[index].actions)
-                if (a.allowed() && a.risk == "dismiss" && !a.count &&
+                if (a.allowed() && !reserved(a) && a.risk == "dismiss" && !a.count &&
                     (canLearn() || (a.dst >= 0 && nodes[a.dst].ready))) return &a;
         // Breadth-first search from the current screen, preserving the first gesture.
         if (canLearn()) {
@@ -4034,7 +5204,7 @@ struct Session {
                 const auto [screen, first] = todo.front();
                 todo.pop_front();
                 for (auto& a : nodes[screen].actions) {
-                    if (!a.allowed()) continue;
+                    if (!a.allowed() || (!first && reserved(a))) continue;
                     auto* step = first ? first : &a;
                     if (a.dst < 0 || !nodes[a.dst].ready) return step;
                     if (!visited[a.dst]) {
@@ -4046,22 +5216,22 @@ struct Session {
         }
         Candidate* best = nullptr;
         for (auto& a : nodes[index].actions)
-            if (a.allowed() && a.dst >= 0 && nodes[a.dst].ready && (!best || a.total < best->total)) best = &a;
+            if (a.allowed() && !reserved(a) && a.dst >= 0 && nodes[a.dst].ready && (!best || a.total < best->total)) best = &a;
         return best;
     }
 
     void waitForRestore(int& current, Image& im, Bytes& fp) {
-        st.reason = number(current) + (hooks.restoreTarget ?
-            " · 최소화 버튼 제외 · 대상 창 자동 복원 중" : " · 최소화 버튼 제외 · 복원 대기 중");
+        st.reason = statusMessage(hooks.restoreTarget ? "INFO_ENGINE_RESTORE" : "INFO_ENGINE_WAIT_RESTORE",
+            number(current));
         publish(true);
         if (hooks.restoreTarget) restoreWindow();
         else do { wait(120); } while (hooks.targetMinimized());
         im = stable(fp);
         int seen = locate(fp);
-        require(seen == current || canLearn(), "복원한 화면이 저장 경로와 다릅니다.");
+        require(seen == current || canLearn(), "ERR_ENGINE_RESTORE_MISMATCH");
         if (seen < 0) seen = add(fp);
         snapshot(seen, im, fp);
-        event("app_restored", current, seen, "", 0, "복원한 화면 확인 · 탐색 재개");
+        event("app_restored", current, seen, "", 0, "INFO_EVENT_RESTORED");
         current = seen;
         if (nodes[current].ready) outlines(&nodes[current]);
     }
@@ -4070,16 +5240,17 @@ struct Session {
     // Wait for a known route. Every resumed input still goes through the full
     // surface, fingerprint, patch, foreground and hit-test preflight.
     int awaitReplayScreen(Image& im, Bytes& fp, int skip=-1) {
-        st.reason="QA · 학습된 화면으로 돌아오기 대기";
+        st.reason="INFO_ENGINE_QA_WAIT";
         event("switch_wait",skip,-1,"",0,st.reason);
         outlines();
         publish(true);
         for (;;) {
             wait(200);
             im=stable(fp);
+            if (handleSaved(im,fp)) continue;
             const int seen=locate(fp);
             if (seen<0 || seen==skip || !nodes[seen].ready) continue;
-            event("resume",skip,seen,"",0,"QA 경로 다시 확인");
+            event("resume",skip,seen,"",0,"INFO_EVENT_QA_PATH");
             return seen;
         }
     }
@@ -4087,6 +5258,10 @@ struct Session {
     void execute() {
         outlines();
         if (cfg.systemMouse) blocks = readBlocks(programDir,copiedFrom());
+        // Discard values whose field definitions were removed between runs.
+        answers.erase(std::remove_if(answers.begin(),answers.end(),[&](const auto& entry) {
+            return std::find(blocks.keyboard.begin(),blocks.keyboard.end(),entry.rule)==blocks.keyboard.end();
+        }),answers.end());
         // Observation deliberately bypasses all cached actions. A fresh report
         // must not replace or invalidate an existing multi-screen graph.
         if (cfg.observeOnly) {
@@ -4095,32 +5270,49 @@ struct Session {
             const auto index = add(fingerprint(screen));
             snapshot(index, screen, nodes[index].fp);
             learn(index, screen);
-            throw End{"done","현재 화면 분석 완료 · 입력 없음"};
+            throw End{"done","DONE_ENGINE_OBSERVE"};
         }
         Bytes fp;
         auto im = stable(fp);
         restore();
         if (!cfg.scenarios.empty()) selectGoals();
         const bool desktopQA=cfg.systemMouse && cfg.mode=="replay";
+        while (handleSaved(im,fp)) {
+            im=stable(fp);
+            replanAfterText=false;
+        }
         int current = locate(fp);
         if (desktopQA && (current<0 || !nodes[current].ready))
             current=awaitReplayScreen(im,fp);
         if (current >= 0 && automatic && st.transitions)
             speed(std::max({2., st.speed, savedSpeed}));
         if (current < 0) {
-            require(canLearn(), "저장된 시작 화면과 불일치");
+            require(canLearn(), "ERR_ENGINE_START_MISMATCH");
             current = add(fp);
         }
         snapshot(current, im, fp);
         if (nodes[current].ready) outlines(&nodes[current]);
         int repairs = 0;
         const auto recheckBeforeDown=[&] {
-            require(++repairs<=12,"입력 위치를 확인할 수 없습니다. 다른 창이나 마우스 상태를 확인하세요.");
-            st.reason="창 전환 확인 중 · 클릭 전 화면 재검사";
+            require(++repairs<=12,"ERR_ENGINE_INPUT_LOCATION");
+            st.reason="INFO_ENGINE_RECHECK";
             wait(100);
         };
         while (true) {
             wait();
+            if (replanAfterText) {
+                replanAfterText=false;
+                im=stable(fp);
+                if (handleSaved(im,fp)) {replanAfterText=true;continue;}
+                int next=locate(fp);
+                if (desktopQA && (next<0 || !nodes[next].ready)) next=awaitReplayScreen(im,fp);
+                if (next<0) next=add(fp);
+                current=next;
+                snapshot(current,im,fp);
+                outlines(nodes[current].ready ? &nodes[current] : nullptr);
+                continue;
+            }
+            if (handleSaved(im,fp)) {replanAfterText=true;continue;}
             auto& src = nodes[current];
             if (!src.ready) learn(current, im);
             else if (!src.rechecked && canLearn() &&
@@ -4132,12 +5324,13 @@ struct Session {
                 checkBackdrop(src,im);
                 if (src.actions.size()!=count) {
                     stats();
-                    event("recheck",current,-1,src.label,0,"팝업 바깥의 어두운 여백 확인");
+                    event("recheck",current,-1,src.label,0,"INFO_EVENT_BACKDROP");
                     save();
                 }
                 outlines(&src);
             }
             const auto beforeChoice=pausedTime;
+            if (replanAfterText) continue;
             auto* a = choose(current);
             if (!a) {
                 if (cfg.systemMouse && canLearn()) {
@@ -4150,29 +5343,32 @@ struct Session {
                     outlines(&nodes[current]);
                     continue;
                 }
-                throw End{"done", cfg.mode == "replay" ? "현재 화면에서 QA를 진행할 저장 경로가 없습니다." : "현재 화면 탐색 완료"};
+                throw End{"done", cfg.mode == "replay" ? "DONE_ENGINE_NO_PATH" : "DONE_ENGINE_EXPLORED"};
             }
             replanningQA=false;
-            st.reason = src.label + " · " + a->label;
+            st.reason = statusMessage("INFO_ENGINE_ACTION",src.label,a->label);
             publish(true);
             wait(static_cast<int>(std::round(cfg.baseDelayMs / st.speed)));
+            if (replanAfterText) continue;
             // A pause can also invalidate a later step of this route. Replan before any delivery.
             if (activeGoal>=0 && beforeChoice!=pausedTime) continue;
             // A pause editor can retire this candidate while the input is queued.
             if (!a->allowed()) continue;
             // Recheck the entire viewport and the specific hit area after analysis or pacing.
             auto before = capture();
+            if (replanAfterText) continue;
             auto beforeFP = fingerprint(before);
             rememberFrame(before,beforeFP);
             showRecognized(beforeFP);
             if (!(src.surface == active) || !matches(src.fp, beforeFP) || !verifyBackdrop(src,*a,before)
                 || !matches(a->startPatch, patch(before, a->x, a->y), true)
                 || (a->kind == "swipe" && !matches(a->endPatch, patch(before, a->x2, a->y2), true))) {
-                event("mismatch", current, -1, a->label, 0, "입력 직전 화면 또는 버튼 변경");
+                event("mismatch", current, -1, a->label, 0, "INFO_EVENT_MISMATCH");
                 if (!cfg.systemMouse || (!desktopQA && !canLearn()))
-                    throw End{"error","버튼 위치 재검증 실패 · 입력 보류"};
+                    throw End{"error","ERR_ENGINE_BUTTON_MOVED"};
                 // A changing screen must be inspected again before any click.
                 im = stable(fp);
+                if (replanAfterText) continue;
                 int seen = locate(fp);
                 if (desktopQA) {
                     replanningQA=true;
@@ -4206,7 +5402,7 @@ struct Session {
                 try { ready = hooks.prepareInput(); }
                 catch (const std::exception& ex) {
                     poll();
-                    if (!cfg.systemMouse || !transientRead(ex.what()) ||
+                    if (!cfg.systemMouse || !transientRead(captureCode(ex.what())) ||
                         (hooks.targetClosed && hooks.targetClosed())) throw;
                 }
                 if (!ready) {
@@ -4215,14 +5411,40 @@ struct Session {
                 }
             }
             std::string detail = a->kind;
-            if (activeGoal>=0) detail = (goals[activeGoal].action==a ? "검증 · " : "경로 이동 · ")+detail;
             if (a->kind != "back")
                 detail += " (" + std::to_string(a->x) + ", " + std::to_string(a->y) + ")";
             if (a->kind == "swipe")
                 detail += " → (" + std::to_string(a->x2) + ", " + std::to_string(a->y2) + ")";
+            detail=statusMessage(activeGoal<0 ? "INFO_EVENT_GESTURE" :
+                goals[activeGoal].action==a ? "INFO_EVENT_VERIFY" : "INFO_EVENT_ROUTE",detail);
             poll();
             if (paused() || !a->allowed()) continue;
+            if (playbackForms()) {
+                Node live;
+                live.surface=active;live.fp=beforeFP;
+                // A manual form wins even when the last learned picture was
+                // slightly different or a rule arrived during the pacing wait.
+                if (reserved(*a) || (!consumed() && formHere(live))) { replanAfterText=true;continue; }
+            }
             if (!cfg.systemMouse) outlines();
+            // Hosts without interactive prompts can only use an explicit
+            // binding supplied during this run.
+            if (!playbackForms() && a->kind=="tap" && hooks.typeText && hooks.pauseAfterText) {
+                const auto field=std::find_if(bindings.begin(),bindings.end(),[&](const Binding& b){
+                    return b.screen.applies(src,cfg.mask) && b.screen.area.hits(src.surface,*a);
+                });
+                if (field!=bindings.end()) {
+                    queueForm(*field);
+                    resumeKeyboard();
+                    continue;
+                }
+                if (std::any_of(blocks.keyboard.begin(),blocks.keyboard.end(),[&](const ScreenBlock& b){
+                    return b.applies(src,cfg.mask) && b.area.hits(src.surface,*a);
+                })) {
+                    holdKeyboard("INFO_ENGINE_SET_VALUE");
+                    continue;
+                }
+            }
             const auto sent = Clock::now();
             const auto pause = pausedTime;
             try { hooks.perform(*a); }
@@ -4251,20 +5473,24 @@ struct Session {
                 remember(src, *a, "app_maximized");
                 stats();
                 save();
-                event("app_maximized", current, -1, a->label, ms, detail + " · 본창 최대화 확인 · 이 화면에서 제외");
+                event("app_maximized", current, -1, a->label, ms, statusJoin(detail,"INFO_EVENT_MAXIMIZED"));
                 outlines();
-                throw End{"stopped", "본창 최대화 버튼 제외 · 창 크기를 복원한 뒤 다시 실행하세요."};
+                throw End{"stopped", "STOP_ENGINE_MAXIMIZED"};
             };
             try {
                 im = stable(fp, &beforeFP, a->kind == "tap");
+                // A manual submission must not become a transition for the
+                // last unrelated click, or count as a QA match/failure.
+                if (replanAfterText) continue;
                 // A transient dialog can be still for two paints. Give it a
                 // chance to yield the expected screen before scoring a failure.
                 if (desktopQA && a->dst>=0 && active.popup && locate(fp)!=a->dst) {
                     for (int check=0; check<2; ++check) {
                         wait(150);
                         im=stable(fp,nullptr,a->kind=="tap");
-                        if (!active.popup || locate(fp)==a->dst) break;
+                        if (replanAfterText || !active.popup || locate(fp)==a->dst) break;
                     }
+                    if (replanAfterText) continue;
                 }
             } catch (const std::exception& failure) {
                 // Never learn from a failed injection, Esc, a covered client or a missing popup.
@@ -4275,7 +5501,7 @@ struct Session {
                     checkMaximize();
                     // Only retain the pre-click image for a confirmed excursion.
                     // Later QA/analysis/storage errors cannot blame a previous tap.
-                    if (hooks.review && std::string(failure.what()).rfind("[area]",0)==0) {
+                    if (hooks.review && captureCode(failure.what())=="ERR_CAPTURE_AREA") {
                         delivered.emplace(current,static_cast<const Action&>(*a));
                         deliveredFrame=std::move(before);
                     }
@@ -4287,15 +5513,14 @@ struct Session {
                 // Persist before waiting: stopping or timing out must not undo this observation.
                 save();
                 if (closed) {
-                    event(result, current, -1, a->label, ms, detail + " · 본창 종료 확인 · 다음 실행부터 제외");
+                    event(result, current, -1, a->label, ms, statusJoin(detail,"INFO_EVENT_CLOSED"));
                     ++st.errors;
-                    throw End{"error", "[closed] " + number(current) + " · " + a->label +
-                        " 클릭 후 본창 종료 · 이 화면에서 다음 실행부터 제외"};
+                    throw End{"error", statusMessage("ERR_ENGINE_CLOSED_ON_CLICK",number(current),a->label)};
                 }
-                event(result, current, -1, a->label, ms, detail + " · 본창 최소화 확인 · 이 화면에서 제외");
+                event(result, current, -1, a->label, ms, statusJoin(detail,"INFO_EVENT_MINIMIZED"));
                 if (cfg.maxInputs > 0 && st.actions >= cfg.maxInputs) {
                     if (hooks.restoreTarget) restoreWindow();
-                    throw End{"done","지정 입력 횟수 도달 · 최소화 버튼 제외"};
+                    throw End{"done","DONE_ENGINE_MINIMIZED"};
                 }
                 waitForRestore(current, im, fp);
                 continue;
@@ -4310,9 +5535,9 @@ struct Session {
             if (desktopQA && known>=0 && next!=known) {
                 // Keep the original verified edge intact. The same popup can
                 // return to several parents. Report this outcome, then replan.
-                const auto detailQA="기대 화면 "+number(known)+" · 실제 "+
-                    (next<0 ? std::string("미등록 화면") : number(next));
-                if (returned) event("popup_closed",current,next,a->label,ms,"부모 창 복귀");
+                const auto detailQA=next<0 ? statusMessage("INFO_EVENT_EXPECTED_UNKNOWN",number(known)) :
+                    statusMessage("INFO_EVENT_EXPECTED_ACTUAL",number(known),number(next));
+                if (returned) event("popup_closed",current,next,a->label,ms,"INFO_EVENT_PARENT");
                 event("mismatch",current,next,a->label,ms,detailQA);
                 if (activeGoal>=0) finishGoal("qa_failed",detailQA);
                 replanningQA=true;
@@ -4323,7 +5548,7 @@ struct Session {
                 stats();
                 if (outcomesDirty) save();
                 if (cfg.maxInputs>0 && st.actions>=cfg.maxInputs)
-                    throw End{"done","지정 입력 횟수 도달 · QA 불일치 기록"};
+                    throw End{"done","DONE_ENGINE_QA_MISMATCH"};
                 if (next<0 || !nodes[next].ready) {
                     next=awaitReplayScreen(im,fp);
                     snapshot(next,im,fp);
@@ -4335,40 +5560,40 @@ struct Session {
             if (known >= 0 && next != known && (!cfg.systemMouse || !canLearn())) {
                 a->disabled = true;
                 dirty = true;
-                if (returned) event("popup_closed", current, next, a->label, ms, "부모 창 복귀");
-                event("mismatch", current, next, a->label, ms, "기대 화면 " + number(known));
+                if (returned) event("popup_closed", current, next, a->label, ms, "INFO_EVENT_PARENT");
+                event("mismatch", current, next, a->label, ms, statusMessage("INFO_EVENT_EXPECTED",number(known)));
                 if (activeGoal>=0)
-                    throw End{"error","QA 기대 화면 불일치 · "+number(known)+" 예상 · "+
-                        (next<0 ? "미등록 화면" : number(next))+" 확인"};
-                throw End{"error","예상 경로 이탈 · 자동 재시도 중지"};
+                    throw End{"error",next<0 ? statusMessage("ERR_ENGINE_QA_NEW_SCREEN",number(known)) :
+                        statusMessage("ERR_ENGINE_QA_MISMATCH",number(known),number(next))};
+                throw End{"error","ERR_ENGINE_PATH_DEVIATION"};
             }
             if (next < 0) {
                 next = add(fp);
                 snapshot(next, im, fp);
             }
             if (known >= 0 && next != known) {
-                event("branch", current, next, a->label, ms, "이전 경로 " + number(known));
+                event("branch", current, next, a->label, ms, statusMessage("INFO_EVENT_BRANCH",number(known)));
                 a->retire();
             }
             times.push_back(ms);
             if (next == current) {
                 a->disabled = true;
                 event("unchanged", current, next, a->label, ms,
-                      a->backdrop ? "배경 클릭에 변화 없음 · 반복 제외" :
-                      cfg.systemMouse && canLearn() ? "변화 미확인 · 다른 후보 우선" : "변화 미확인 · 반복 제외");
+                      a->backdrop ? "INFO_EVENT_NO_CHANGE" :
+                      cfg.systemMouse && canLearn() ? "INFO_EVENT_PRIORITY" : "INFO_EVENT_EXCLUDED");
             } else {
                 ++st.changes;
                 if (known == next) ++st.repeats;
                 a->dst = next;
                 ++a->observed;
                 if (a->lifetime < MaxCount-1) ++a->lifetime;
-                if (returned) event("popup_closed", current, next, a->label, ms, "부모 창 복귀");
+                if (returned) event("popup_closed", current, next, a->label, ms, "INFO_EVENT_PARENT");
                 else event("changed", current, next, a->label, ms);
                 if (automatic && cfg.rampEvery > 0 && cfg.rampStep > 0 &&
                     st.changes % cfg.rampEvery == 0) speed(st.speed + cfg.rampStep);
             }
             if (activeGoal>=0 && goals[activeGoal].action==a && known==next)
-                finishGoal("qa_match","기대 화면 일치");
+                finishGoal("qa_match","INFO_EVENT_MATCH");
             // The graph keeps the learned edge while an active manual rule
             // suppresses it in both route selection and the run report.
             if (a->risk=="block") a->exclude(a->minimize,a->maximize);
@@ -4377,7 +5602,7 @@ struct Session {
             dirty = true;
             if (outcomesDirty || a->backdrop || known < 0 || st.actions % 20 == 0) save();
             if (cfg.maxInputs > 0 && st.actions >= cfg.maxInputs)
-                throw End{"done","지정 입력 횟수 도달"};
+                throw End{"done","DONE_ENGINE_INPUT_LIMIT"};
             current = next;
         }
     }
@@ -4385,7 +5610,7 @@ struct Session {
     Json result() {
         Json data = graph(false);
         data.update({{"app",clean(cfg.app)},{"program",programName(cfg.key,cfg.systemMouse)},
-                     {"mode",cfg.mode},{"state",st.phase},{"reason",st.reason},
+                     {"mode",cfg.mode},{"state",st.phase},
                      {"started",started},{"systemMouse",cfg.systemMouse},{"auto",automatic},{"mask",cfg.mask},
                      {"observeOnly",cfg.observeOnly},{"maxInputs",cfg.maxInputs},
                      {"baseDelayMs",cfg.baseDelayMs},{"rampEvery",cfg.rampEvery},{"rampStep",cfg.rampStep},
@@ -4393,6 +5618,8 @@ struct Session {
                      {"screens",st.screens},{"buttons",st.buttons},{"transitions",st.transitions},
                      {"actions",st.actions},{"errors",st.errors},{"changes",st.changes},
                      {"blocked",st.blocked},{"repeats",st.repeats},{"calls",st.calls},{"events",recent}});
+        recordStatus(data,"reason",st.reason);
+        if (!cfg.reportMessages.language.empty()) data["reasonLanguage"]=cfg.reportMessages.language;
         if (hooks.diagnostics) data["capture"]=captureTrace();
         for (const auto& g : goals)
             data["scenarios"].push_back({{"id",g.info.id},{"title",g.info.title},{"detail",g.info.detail},
@@ -4409,7 +5636,7 @@ struct Session {
 
     void error(const std::string& msg) {
         st.phase = "error";
-        st.reason = clean(msg);
+        st.reason = msg;
         ++st.errors;
         try { event("error", -1, -1, "", 0, st.reason); } catch (...) {}
     }
@@ -4417,10 +5644,10 @@ struct Session {
     Status runSession() {
         start = Clock::now();
         st.phase = "running";
-        st.reason = "첫 화면 확인";
+        st.reason = "INFO_ENGINE_FIRST_SCREEN";
         try {
             started = stamp();
-            require(!cfg.root.empty(), "결과 폴더 지정 필요");
+            require(!cfg.root.empty(), "ERR_ENGINE_OUTPUT_REQUIRED");
             fs::create_directories(cfg.root);
             const auto name = programName(cfg.key,cfg.systemMouse);
             programDir = programDirectory(cfg.root,name,cfg.systemMouse);
@@ -4429,46 +5656,46 @@ struct Session {
                 const auto dir = programDir / (started + "_" + std::to_string(seq));
                 if (fs::create_directory(dir)) { st.folder = dir; break; }
             }
-            require(!st.folder.empty(), "실행 폴더 생성 실패");
+            require(!st.folder.empty(), "ERR_ENGINE_RUN_DIRECTORY");
             log.open(st.folder / "events.jsonl", std::ios::binary);
-            require(bool(log), "이벤트 파일 생성 실패");
+            require(bool(log), "ERR_ENGINE_EVENT_CREATE");
             require(cfg.scenarios.empty() || (cfg.systemMouse && cfg.mode=="replay" && !cfg.observeOnly),
-                    "시나리오 선택은 QA 실시 모드에서만 가능합니다.");
-            require(cfg.mode == "auto" || cfg.mode == "learn" || cfg.mode == "replay", "실행 모드 오류");
-            require(!cfg.key.empty() && cfg.mask >= 0 && cfg.mask <= 50, "대상 식별자 또는 가림 설정 오류");
+                    "ERR_ENGINE_SCENARIO_MODE");
+            require(cfg.mode == "auto" || cfg.mode == "learn" || cfg.mode == "replay", "ERR_ENGINE_MODE");
+            require(!cfg.key.empty() && cfg.mask >= 0 && cfg.mask <= 50, "ERR_ENGINE_TARGET_SETTINGS");
             require(cfg.baseDelayMs >= 0 && cfg.rampEvery >= 0 && cfg.maxInputs >= 0
-                    && std::isfinite(cfg.rampStep) && cfg.rampStep >= 0, "입력 간격 또는 가속 설정 오류");
-            if (cfg.observeOnly) require(hooks.capture && hooks.analyze, "캡처와 분석 연결 필요");
-            else require(hooks.capture && hooks.perform, "화면 캡처 또는 입력 연결 필요");
+                    && std::isfinite(cfg.rampStep) && cfg.rampStep >= 0, "ERR_ENGINE_TIMING");
+            if (cfg.observeOnly) require(hooks.capture && hooks.analyze, "ERR_ENGINE_ANALYSIS_HOOKS");
+            else require(hooks.capture && hooks.perform, "ERR_ENGINE_INPUT_HOOKS");
             publish(true);
             execute();
         } catch (const End& end) {
             st.phase = end.phase;
             st.reason = end.reason;
         } catch (const Json::exception&) {
-            error("입력 데이터 형식 오류 · 분석 결과 또는 저장 경로 확인 필요");
+            error("ERR_ENGINE_INPUT_FORMAT");
         } catch (const fs::filesystem_error&) {
-            error("검사 파일 접근 실패 · 폴더 권한과 저장 공간을 확인하세요");
+            error("ERR_ENGINE_FILE_ACCESS");
         } catch (const std::exception& ex) {
             if (cancelled || (hooks.cancel && hooks.cancel())) {
                 st.phase = "stopped";
-                st.reason = "사용자 또는 긴급 정지";
-            } else error(ex.what());
+                st.reason = "STOP_ENGINE_USER";
+            } else error(safeStatus(ex.what(),"ERR_ENGINE_RUN"));
         } catch (...) {
-            error("입력 검사 처리 실패");
+            error("ERR_ENGINE_RUN");
         }
         if (activeGoal>=0) {
             if (st.phase=="error" && !st.errors) ++st.errors;
             try { finishGoal(st.phase=="error" ? "qa_failed" : "qa_stop",st.reason); }
-            catch (...) { error("시나리오 기록 실패"); }
+            catch (...) { error("ERR_ENGINE_SCENARIO_WRITE"); }
         }
         const bool reviewError = st.phase == "error" && delivered.has_value();
         st.elapsed = std::round(elapsed()*1000)/1000;
         stats();
         try { save(); }
-        catch (const fs::filesystem_error&) { error("경로 저장 실패 · 폴더 권한과 저장 공간을 확인하세요."); }
-        catch (const std::runtime_error& ex) { error(ex.what()); }
-        catch (...) { error("경로 저장 실패"); }
+        catch (const fs::filesystem_error&) { error("ERR_ENGINE_PATH_ACCESS"); }
+        catch (const std::runtime_error& ex) { error(safeStatus(ex.what(),"ERR_ENGINE_PATH_SAVE")); }
+        catch (...) { error("ERR_ENGINE_PATH_SAVE"); }
         if (log.is_open()) log.close();
         if (!st.folder.empty()) {
             try {
@@ -4476,8 +5703,8 @@ struct Session {
                 writeFile(st.folder / "result.json", dump(data));
                 writeFile(st.folder / "report.html", report(data));
                 if (!nodes.empty() && !refreshFlowMap(programDir,cfg.systemMouse))
-                    st.reason += " · 플로우맵 갱신 실패";
-            } catch (...) { error("검사 결과 저장 실패"); }
+                    st.reason = statusJoin(st.reason,"ERR_ENGINE_FLOW_UPDATE");
+            } catch (...) { error("ERR_ENGINE_RESULT_SAVE"); }
         }
         if (reviewError) {
             try { offerReview(); } catch (...) {} // Keep the original failure if review is unavailable.
@@ -4505,15 +5732,14 @@ bool refreshFlowMap(const std::filesystem::path& dir, bool desktop) {
 }
 
 LearningCounts desktopLearning(const fs::path& root, const std::string& key,
-                               int mask, int width, int height) {
+                               int /*legacyMask*/, int width, int height) {
     Config cfg;
     cfg.key=key;
     cfg.systemMouse=true;
-    cfg.mask=mask;
     Hooks hooks;
     Session reader(cfg,hooks);
     reader.root={width,height};
-    if (!reader.root.valid() || mask<0 || mask>50) return {};
+    if (!reader.root.valid()) return {};
     reader.programDir=programDirectory(root,programName(key,true),true);
     reader.identify();
     if (!fs::exists(reader.cacheFile)) return {};
@@ -4531,18 +5757,17 @@ LearningCounts desktopLearning(const fs::path& root, const std::string& key,
 }
 
 std::vector<Scenario> scenarios(const fs::path& root, const std::string& key,
-                                int mask, int width, int height) {
+                                int /*legacyMask*/, int width, int height) {
     try {
         Config cfg;
         cfg.key=key;
         cfg.root=root;
-        cfg.mask=mask;
         cfg.mode="replay";
         cfg.systemMouse=true;
         Hooks hooks;
         Session reader(cfg,hooks);
         reader.root={width,height};
-        require(reader.root.valid() && mask>=0 && mask<=50,"대상 창 크기 또는 가림 설정 오류");
+        require(reader.root.valid(),"ERR_ENGINE_TARGET_SIZE");
         reader.programDir=programDirectory(root,programName(key,true),true);
         reader.identify();
         if (!fs::exists(reader.cacheFile)) return {};
@@ -4552,13 +5777,13 @@ std::vector<Scenario> scenarios(const fs::path& root, const std::string& key,
         for (auto& goal : reader.catalog()) out.push_back(std::move(goal.info));
         return out;
     } catch (const Json::exception&) {
-        throw std::runtime_error("시나리오 자료 형식 오류 · 학습 자료를 확인하세요.");
+        throw std::runtime_error("ERR_ENGINE_SCENARIO_FORMAT");
     } catch (const fs::filesystem_error&) {
-        throw std::runtime_error("시나리오 자료를 읽을 수 없습니다.");
+        throw std::runtime_error("ERR_ENGINE_SCENARIO_READ");
     }
 }
 
-ScreenInspector desktopInspector(const fs::path& root, const std::string& key, int mask) {
+ScreenInspector desktopInspector(const fs::path& root, const std::string& key, int /*legacyMask*/) {
     struct Index {
         Config cfg;
         Hooks hooks;
@@ -4570,14 +5795,13 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
     const auto index = std::make_shared<Index>();
     index->cfg.root = root;
     index->cfg.key = key;
-    index->cfg.mask = mask;
     index->cfg.mode = "replay";
     index->cfg.systemMouse = true;
     index->hooks.outline = [p=index.get()](const auto& boxes) { p->boxes = boxes; };
     return [index](const Image& im, std::vector<Outline>& boxes) {
         boxes.clear();
         const auto& cfg = index->cfg;
-        if (cfg.mask < 0 || cfg.mask > 50 || (im.popup ? im.popupDepth < 1 : im.popupDepth != 0))
+        if (im.popup ? im.popupDepth < 1 : im.popupDepth != 0)
             return false;
         try {
             const auto dir = programDirectory(cfg.root, programName(cfg.key,true), true);
@@ -4591,7 +5815,20 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
             }
             reader->validateFrame(im);
             const auto& file = reader->cacheFile;
-            require(!fs::is_symlink(file) && fs::is_regular_file(file));
+            require(!fs::is_symlink(file));
+            const auto currentFP=fingerprint(im);
+            const auto manual=[&] {
+                Node page;page.surface=reader->active;page.fp=currentFP;
+                boxes=reader->boxesFor(&page);
+                return !boxes.empty();
+            };
+            if (!fs::exists(file)) {
+                reader->blocks=readBlocks(dir);
+                reader->nodes.clear();
+                reader->outcomes.clear();
+                return manual();
+            }
+            require(fs::is_regular_file(file));
             const auto modified = fs::last_write_time(file);
             const auto size = fs::file_size(file);
             auto current = readBlocks(dir);
@@ -4603,14 +5840,17 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
                 index->modified = modified;
                 index->size = size;
             }
-            const int i = reader->locate(fingerprint(im));
-            if (i < 0 || !reader->nodes[i].ready) return false;
+            const int i = reader->locate(currentFP);
+            if (i < 0 || !reader->nodes[i].ready) return manual();
             auto& node = reader->nodes[i];
             auto saved = node.actions;
             node.minimizeBox = captionMinimize(im, im.height*cfg.mask/100, node.maximizeBox);
             reader->applyCaption(node);
             reader->checkBackdrop(node,im);
-            reader->outlines(&node);
+            auto live=node;
+            live.fp=currentFP;
+            reader->outlines(&live);
+            reader->marked=nullptr;
             node.actions = std::move(saved);
             boxes = std::move(index->boxes);
             return true;
@@ -4621,8 +5861,30 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
     };
 }
 
-Status run(const Config& cfg, const Hooks& hooks) {
-    return Session(cfg, hooks).runSession();
+// The host gives one selected target its own store. Never share a global
+// cache across K1QC windows. Probes, reports and observations do not use it.
+struct TextInputs {
+    std::string key;
+    std::vector<Session::FieldAnswer> answers;
+};
+
+std::shared_ptr<TextInputs> makeTextInputs() {
+    return std::make_shared<TextInputs>();
+}
+
+Status run(const Config& requested, const Hooks& hooks) {
+    // Keep the zero-mask v4 key for existing full-window profiles. Only
+    // private legacy readers may select a different mask on the desktop.
+    Config cfg=requested;
+    if (cfg.systemMouse) cfg.mask=0;
+    if (!hooks.textInputs || !cfg.systemMouse || cfg.observeOnly || cfg.key.empty())
+        return Session(cfg,hooks).runSession();
+    auto& saved=*hooks.textInputs;
+    if (saved.key!=cfg.key) {
+        saved.answers.clear();
+        saved.key=cfg.key;
+    }
+    return Session(cfg,hooks,&saved.answers).runSession();
 }
 } // namespace BOSS::Automation
 
@@ -4634,7 +5896,7 @@ std::vector<Action> navigationControls(const std::string& text) {
         "뒤로 가기","뒤로","이전 페이지","다음 페이지","home","list","details","menu",
         "back","navigate up","previous page","next page"};
     std::vector<Action> out;
-    if(!nodes.is_array()) throw std::runtime_error("화면 요소 형식 오류");
+    if(!nodes.is_array()) throw std::runtime_error("ERR_ENGINE_ELEMENT_FORMAT");
     for(const auto& n:nodes) {
         if(out.size()>=18) break;
         int l=n.at("left"),t=n.at("top"),r=n.at("right"),b=n.at("bottom");
