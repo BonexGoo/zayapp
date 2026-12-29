@@ -614,7 +614,8 @@ void writeFile(const fs::path& path, const char* data, std::size_t size) {
 }
 
 bool isProfile(const fs::path& path) {
-    return path.extension() == ".json" && path.filename().u8string().rfind("flow_",0) == 0;
+    return path.filename()=="flow.json" ||
+        (path.extension() == ".json" && path.filename().u8string().rfind("flow_",0) == 0);
 }
 
 void writeFile(const fs::path& path, const std::string& data) {
@@ -730,7 +731,26 @@ fs::path programDirectory(const fs::path& root, const std::string& name, bool de
     return dir;
 }
 
+fs::path sizeDirectory(const fs::path& programDir, int width, int height) {
+    require(width>=64 && width<=16384 && height>=64 && height<=16384,"ERR_ENGINE_TARGET_SIZE");
+    require(!programDir.empty() && !fs::is_symlink(programDir) &&
+            (!fs::exists(programDir) || fs::is_directory(programDir)), "ERR_ENGINE_PROGRAM_PATH");
+    const auto dir=programDir/(std::to_string(width)+"x"+std::to_string(height));
+    require(!fs::is_symlink(dir) && (!fs::exists(dir) || (fs::is_directory(dir) &&
+            fs::canonical(dir).parent_path()==fs::canonical(programDir))), "ERR_ENGINE_PROGRAM_PATH");
+    return dir;
+}
+
 namespace {
+fs::path desktopProfile(const fs::path& root,const std::string& key,int width,int height,bool sized) {
+    const auto app=programDirectory(root,programName(key,true),true);
+    return sized ? sizeDirectory(app,width,height) : app;
+}
+
+std::string profileOwner(const fs::path& dir,bool sized) {
+    return (sized ? dir.parent_path() : dir).filename().u8string();
+}
+
 void groupRecords(const fs::path& root, bool desktop, const std::string& name, bool moving) {
     if (root.empty() || fs::is_symlink(root) || !fs::is_directory(root)) return;
     const auto selected = programKey(name, desktop);
@@ -1562,7 +1582,7 @@ struct ProgramBlocks {
 constexpr auto BlockFile = "blocked_regions.json";
 constexpr std::size_t MaxBlocks = 1024;
 
-ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) {
+ProgramBlocks readBlocks(const fs::path& dir, bool sized, const std::string& copiedFrom={}) {
     const auto file = dir / BlockFile;
     require(!fs::is_symlink(file), "ERR_ENGINE_BLOCK_PATH");
     if (!fs::exists(file)) return {};
@@ -1570,8 +1590,10 @@ ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) 
     try {
         const auto data = readStored(file,true);
         const auto& rows = data.at("regions");
-        const auto owner=programKey(dir.filename().u8string(),true);
-        const bool copied=!copiedFrom.empty() && data.at("app")==copiedFrom && copiedFrom!=owner;
+        const auto owner=programKey(profileOwner(dir,sized),true);
+        // A same-sized popup in another owner profile is not the same rule.
+        if (sized) require(data.at("clientSize")==dir.filename().u8string());
+        const bool copied=!sized && !copiedFrom.empty() && data.at("app")==copiedFrom && copiedFrom!=owner;
         require(data.at("version")==1 && (data.at("app")==owner || copied) &&
                 rows.is_array() && rows.size()<=MaxBlocks);
         const auto area = [](const Json& row) {
@@ -1615,13 +1637,14 @@ ProgramBlocks readBlocks(const fs::path& dir, const std::string& copiedFrom={}) 
     return blocks;
 }
 
-void saveBlocks(const fs::path& dir, const ProgramBlocks& blocks) {
+void saveBlocks(const fs::path& dir, bool sized, const ProgramBlocks& blocks) {
     require(blocks.all.size()+blocks.local.size()+blocks.keyboard.size()+blocks.next.size()<=MaxBlocks, "ERR_ENGINE_RULE_LIMIT");
     const auto area = [](const ProgramBlock& b) -> Json {
         return {{"width",b.width},{"height",b.height},{"popup",b.popup},
                 {"left",b.left},{"top",b.top},{"right",b.right},{"bottom",b.bottom}};
     };
-    Json data={{"version",1},{"app",programKey(dir.filename().u8string(),true)},{"regions",Json::array()}};
+    Json data={{"version",1},{"app",programKey(profileOwner(dir,sized),true)},{"regions",Json::array()}};
+    if (sized) data["clientSize"]=dir.filename().u8string();
     for (const auto& b : blocks.all) data["regions"].push_back(area(b));
     const auto writeAreas=[&](const char* key, const std::vector<ScreenBlock>& areas) {
         for (const auto& b : areas) {
@@ -1665,9 +1688,10 @@ int markProgramBlocks(Json& nodes, const ProgramBlocks& blocks) {
 // BEGIN K1QC MAP
 // Build one portable view from completed records. No extra database, file://
 // fetches, absolute paths, or changes to the graph used to drive the mouse.
-inline Json mapData(const fs::path& dir, bool desktop) {
+inline Json mapData(const fs::path& dir, bool desktop, bool sized) {
     using std::string;
-    const auto program = dir.filename().u8string();
+    const auto program = profileOwner(dir,sized);
+    if (sized) require(desktop && !fs::is_symlink(dir.parent_path()),"ERR_ENGINE_FLOW_PATH");
     require(validName(program) && !fs::is_symlink(dir) && fs::is_directory(dir) &&
             fs::canonical(dir).parent_path() == fs::canonical(dir.parent_path()), "ERR_ENGINE_FLOW_PATH");
     const auto base = fs::canonical(dir);
@@ -1724,12 +1748,13 @@ inline Json mapData(const fs::path& dir, bool desktop) {
         Json data;
         try {
             data = readStored(run/"result.json",desktop);
+            if (sized) require(data.at("clientSize")==dir.filename().u8string());
             const string owner = data.contains("program") ? data.at("program").get<string>() :
                 programName(data.at("app").get<string>(),desktop);
             // Old reports copied by the operator keep their original timestamps and metadata.
             // Only accept legacy EXE-only results inside a matching Title_EXE folder.
             const auto previous=programKey(owner,desktop);
-            const bool legacy=desktop && !data.contains("capture") && data.value("systemMouse",false) &&
+            const bool legacy=!sized && desktop && !data.contains("capture") && data.value("systemMouse",false) &&
                 !previous.empty() && previous==programKey(programName(data.value("app",""),true),true) &&
                 app.size()>previous.size()+1 && app.compare(app.size()-previous.size()-1,std::string::npos,"_"+previous)==0;
             require((previous==app || legacy) && !data.value("sample",false));
@@ -1888,7 +1913,7 @@ inline Json mapData(const fs::path& dir, bool desktop) {
             link["disabled"] = edge.contains("disabled") && edge.at("disabled")==true;
         }
     }
-    if (desktop) markProgramBlocks(nodes,readBlocks(dir));
+    if (desktop) markProgramBlocks(nodes,readBlocks(dir,sized));
     for (auto& link : links) {
         const auto id=link.at("src").get<std::string>();
         const auto& button=nodes.at(std::stoul(id.substr(1))-1).at("actions").at(integer(link.at("button"))-1);
@@ -2658,6 +2683,8 @@ struct Session {
         if (!hooks.diagnostics || hooks.diagnostics->uniform.rgb.empty()) return;
         auto im=std::exchange(hooks.diagnostics->uniform,Image{});
         if (!hooks.encodePng) return;
+        if (cfg.sizeScoped && (im.popup ? im.rootWidth!=root.width || im.rootHeight!=root.height :
+            im.width!=root.width || im.height!=root.height)) return;
         try {
             require(im.width>0 && im.height>0 && im.width<=16384 && im.height<=16384 &&
                     im.rgb.size()==std::size_t(im.width)*im.height*3);
@@ -2871,6 +2898,7 @@ struct Session {
     // non-reversible cached risk. Separate these before removing a rule,
     // including compatible route caches for other masks and resolutions.
     void separateLegacyRules(bool global) {
+        if (cfg.sizeScoped) return; // Never rewrite an older flat profile.
         const auto convert=[&](const fs::path& file) {
             auto original=readStored(file,true);
             if (original.value("manualOverlay",false) || original.at("version")!=Version) return;
@@ -3098,7 +3126,7 @@ struct Session {
             holdKeyboard(why);
             return true;
         };
-        if (!im.clientId || readBlocks(programDir)!=blocks)
+        if (!im.clientId || readBlocks(programDir,cfg.sizeScoped)!=blocks)
             return hold("ERR_ENGINE_FORM_CHANGED");
         const auto onPage=[&](const ScreenBlock& b){return blocks.visible(b,form,cfg.mask);};
         std::vector<const ScreenBlock*> keys;
@@ -3530,7 +3558,7 @@ struct Session {
                 ++confirmed;
             }
             require(confirmed==2);
-            require(readBlocks(programDir)==blocks && (!hooks.prepareInput || hooks.prepareInput()));
+            require(readBlocks(programDir,cfg.sizeScoped)==blocks && (!hooks.prepareInput || hooks.prepareInput()));
             poll();
             require(!paused());
             nextAttempted=true;
@@ -3596,7 +3624,7 @@ struct Session {
             filled.reserve(pending.size());
             for (std::size_t index=0;index<pending.size();++index) {
                 const auto& b=*pending[index];
-                require(b.text && readBlocks(programDir)==blocks);
+                require(b.text && readBlocks(programDir,cfg.sizeScoped)==blocks);
                 Action tap;
                 for (int i=0;i<2;++i) {
                     std::this_thread::sleep_for(100ms);
@@ -3743,8 +3771,8 @@ struct Session {
             }
         }
         poll();
-        require(paused() && readBlocks(programDir)==blocks,"ERR_ENGINE_RULES_CHANGED");
-        if (updated!=blocks) saveBlocks(programDir,updated);
+        require(paused() && readBlocks(programDir,cfg.sizeScoped)==blocks,"ERR_ENGINE_RULES_CHANGED");
+        if (updated!=blocks) saveBlocks(programDir,cfg.sizeScoped,updated);
         blocks=std::move(updated);
         if (!remove || (nextClick && match(nextClick->screen))) nextClick=std::move(ticket);
         if (!beforeText && playbackForms()) formEdited=true;
@@ -3772,7 +3800,7 @@ struct Session {
         require(!fs::is_symlink(programDir.parent_path()) && !fs::is_symlink(programDir) &&
                 !fs::is_symlink(st.folder) && !fs::is_symlink(st.folder/"events.jsonl") &&
                 fs::is_regular_file(st.folder/"events.jsonl"),"ERR_ENGINE_RUN_PATH");
-        auto updated=readBlocks(programDir);
+        auto updated=readBlocks(programDir,cfg.sizeScoped);
         require(updated==blocks,"ERR_ENGINE_RULES_CHANGED");
         const auto region=ProgramBlock::from(surface,area);
         const bool all=edit.op==PauseEdit::Op::All;
@@ -3881,14 +3909,14 @@ struct Session {
             else db["outcomes"]=savedOutcomes(records);
         }
         poll();
-        require(paused() && readBlocks(programDir)==blocks,"ERR_ENGINE_RULES_CHANGED");
-        if (updated!=blocks) saveBlocks(programDir,updated);
+        require(paused() && readBlocks(programDir,cfg.sizeScoped)==blocks,"ERR_ENGINE_RULES_CHANGED");
+        if (updated!=blocks) saveBlocks(programDir,cfg.sizeScoped,updated);
         if (removeOld) {
             // Store the new protection first on promotion. On a failed
             // second write keep the active graph in sync with the old rules.
             try { writeFile(cacheFile,dump(db)); }
             catch (...) {
-                if (updated!=blocks) saveBlocks(programDir,blocks);
+                if (updated!=blocks) saveBlocks(programDir,cfg.sizeScoped,blocks);
                 throw;
             }
             outcomes=std::move(records);
@@ -4163,6 +4191,8 @@ struct Session {
     }
 
     void validateFrame(const Image& im) {
+        if (cfg.sizeScoped && im.popup)
+            require(im.rootWidth>0 && im.rootHeight>0,"ERR_ENGINE_TARGET_CHANGED");
         const Surface owner{im.rootWidth ? im.rootWidth : im.width, im.rootHeight ? im.rootHeight : im.height};
         if (cfg.systemMouse && im.popup && (im.width<64 || im.height<64))
             throw std::runtime_error("ERR_CAPTURE_SWITCH_POPUP");
@@ -4670,18 +4700,18 @@ struct Session {
         review.button.left=region.left; review.button.top=region.top;
         review.button.right=region.right; review.button.bottom=region.bottom;
         const auto previous = std::make_shared<const ProgramBlocks>(blocks);
-        const auto commit = [file,run,original,changes,previous,region,screen=number(source),pressed=button](bool all) {
+        const auto commit = [file,run,original,changes,previous,region,sized=cfg.sizeScoped,screen=number(source),pressed=button](bool all) {
             try {
                 // Never resurrect a deleted profile, update a different program or replace newer learning.
                 if (fs::is_symlink(run.parent_path().parent_path()) || fs::is_symlink(run.parent_path()) ||
                     fs::is_symlink(run) || !fs::is_regular_file(run/"result.json")) return false;
                 auto db = readStored(file,true);
-                auto current = readBlocks(run.parent_path());
+                auto current = readBlocks(run.parent_path(),sized);
                 if (db != *original || current != *previous) return false;
                 if (all) {
                     if (std::find(current.all.begin(),current.all.end(),region)!=current.all.end()) return false;
                     current.all.push_back(region);
-                    saveBlocks(run.parent_path(),current);
+                    saveBlocks(run.parent_path(),sized,current);
                 } else {
                     db["outcomes"] = *changes;
                     writeFile(file,dump(db));
@@ -4712,7 +4742,7 @@ struct Session {
                     if (marked) {
                         writeFile(run/"result.json",dump(data));
                         writeFile(run/"report.html",report(data));
-                        refreshFlowMap(run.parent_path(),true);
+                        refreshFlowMap(run.parent_path(),true,sized);
                     }
                 } catch (...) {}
                 return true;
@@ -4731,13 +4761,13 @@ struct Session {
             identity["input"] = "system-mouse";
             identity["explorer"] = "popup-v1";
         }
-        cacheFile = programDir / cacheName(identity);
+        cacheFile = programDir / (cfg.sizeScoped ? "flow.json" : cacheName(identity));
     }
 
     // K1QC 0.6.26 did not record the title. Never read a sibling EXE directory:
     // the operator explicitly assigns a copy to one Title_EXE before its first run.
     std::string copiedFrom() const {
-        if (!cfg.systemMouse || cfg.observeOnly || cfg.windowTitle.empty() ||
+        if (cfg.sizeScoped || !cfg.systemMouse || cfg.observeOnly || cfg.windowTitle.empty() ||
             cfg.key!=desktopLearningKey(cfg.app,cfg.windowTitle)) return {};
         const auto exe=programKey(programName(cfg.app,true),true);
         return exe==programKey(programName(cfg.key,true),true) ? std::string() : exe;
@@ -4762,7 +4792,7 @@ struct Session {
 
     void restore() {
         identify();
-        if (!st.folder.empty()) importCopiedProfile();
+        if (!cfg.sizeScoped && !st.folder.empty()) importCopiedProfile();
         outcomes.clear();
         if (cfg.mode == "learn" && !cfg.systemMouse) return;
         if (!fs::exists(cacheFile)) {
@@ -5257,7 +5287,7 @@ struct Session {
 
     void execute() {
         outlines();
-        if (cfg.systemMouse) blocks = readBlocks(programDir,copiedFrom());
+        if (cfg.systemMouse) blocks = readBlocks(programDir,cfg.sizeScoped,copiedFrom());
         // Discard values whose field definitions were removed between runs.
         answers.erase(std::remove_if(answers.begin(),answers.end(),[&](const auto& entry) {
             return std::find(blocks.keyboard.begin(),blocks.keyboard.end(),entry.rule)==blocks.keyboard.end();
@@ -5609,6 +5639,7 @@ struct Session {
 
     Json result() {
         Json data = graph(false);
+        if (cfg.sizeScoped) data["clientSize"]=programDir.filename().u8string();
         data.update({{"app",clean(cfg.app)},{"program",programName(cfg.key,cfg.systemMouse)},
                      {"mode",cfg.mode},{"state",st.phase},
                      {"started",started},{"systemMouse",cfg.systemMouse},{"auto",automatic},{"mask",cfg.mask},
@@ -5652,6 +5683,14 @@ struct Session {
             const auto name = programName(cfg.key,cfg.systemMouse);
             programDir = programDirectory(cfg.root,name,cfg.systemMouse);
             fs::create_directory(programDir);
+            if (cfg.sizeScoped) {
+                // Pin before the first frame, including a pause before analysis.
+                // The first capture must validate this root, never redefine it.
+                root={cfg.clientWidth,cfg.clientHeight};
+                require(cfg.systemMouse && root.valid(),"ERR_ENGINE_TARGET_SIZE");
+                programDir=sizeDirectory(programDir,root.width,root.height);
+                fs::create_directory(programDir);
+            }
             for (int seq = 1; seq <= 10000; ++seq) {
                 const auto dir = programDir / (started + "_" + std::to_string(seq));
                 if (fs::create_directory(dir)) { st.folder = dir; break; }
@@ -5702,7 +5741,7 @@ struct Session {
                 auto data = result();
                 writeFile(st.folder / "result.json", dump(data));
                 writeFile(st.folder / "report.html", report(data));
-                if (!nodes.empty() && !refreshFlowMap(programDir,cfg.systemMouse))
+                if (!nodes.empty() && !refreshFlowMap(programDir,cfg.systemMouse,cfg.sizeScoped))
                     st.reason = statusJoin(st.reason,"ERR_ENGINE_FLOW_UPDATE");
             } catch (...) { error("ERR_ENGINE_RESULT_SAVE"); }
         }
@@ -5717,11 +5756,11 @@ struct Session {
 
 } // namespace
 
-bool refreshFlowMap(const std::filesystem::path& dir, bool desktop) {
+bool refreshFlowMap(const std::filesystem::path& dir, bool desktop, bool sized) {
     try {
         static std::mutex mapLock;
         std::lock_guard<std::mutex> guard(mapLock);
-        const auto model = mapData(dir,desktop);
+        const auto model = mapData(dir,desktop,sized);
         if (model.at("nodes").empty()) return false;
         writeFile(dir/"flowmap.html",flowDocument(model));
         return true;
@@ -5732,15 +5771,16 @@ bool refreshFlowMap(const std::filesystem::path& dir, bool desktop) {
 }
 
 LearningCounts desktopLearning(const fs::path& root, const std::string& key,
-                               int /*legacyMask*/, int width, int height) {
+                               int /*legacyMask*/, int width, int height, bool sized) {
     Config cfg;
     cfg.key=key;
+    cfg.sizeScoped=sized;
     cfg.systemMouse=true;
     Hooks hooks;
     Session reader(cfg,hooks);
     reader.root={width,height};
     if (!reader.root.valid()) return {};
-    reader.programDir=programDirectory(root,programName(key,true),true);
+    reader.programDir=desktopProfile(root,key,width,height,sized);
     reader.identify();
     if (!fs::exists(reader.cacheFile)) return {};
     const auto db=reader.readCache();
@@ -5757,10 +5797,11 @@ LearningCounts desktopLearning(const fs::path& root, const std::string& key,
 }
 
 std::vector<Scenario> scenarios(const fs::path& root, const std::string& key,
-                                int /*legacyMask*/, int width, int height) {
+                                int /*legacyMask*/, int width, int height, bool sized) {
     try {
         Config cfg;
         cfg.key=key;
+        cfg.sizeScoped=sized;
         cfg.root=root;
         cfg.mode="replay";
         cfg.systemMouse=true;
@@ -5768,10 +5809,10 @@ std::vector<Scenario> scenarios(const fs::path& root, const std::string& key,
         Session reader(cfg,hooks);
         reader.root={width,height};
         require(reader.root.valid(),"ERR_ENGINE_TARGET_SIZE");
-        reader.programDir=programDirectory(root,programName(key,true),true);
+        reader.programDir=desktopProfile(root,key,width,height,sized);
         reader.identify();
         if (!fs::exists(reader.cacheFile)) return {};
-        reader.blocks=readBlocks(reader.programDir);
+        reader.blocks=readBlocks(reader.programDir,sized);
         reader.restore();
         std::vector<Scenario> out;
         for (auto& goal : reader.catalog()) out.push_back(std::move(goal.info));
@@ -5783,7 +5824,7 @@ std::vector<Scenario> scenarios(const fs::path& root, const std::string& key,
     }
 }
 
-ScreenInspector desktopInspector(const fs::path& root, const std::string& key, int /*legacyMask*/) {
+ScreenInspector desktopInspector(const fs::path& root, const std::string& key, int /*legacyMask*/, bool sized) {
     struct Index {
         Config cfg;
         Hooks hooks;
@@ -5794,6 +5835,7 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
     };
     const auto index = std::make_shared<Index>();
     index->cfg.root = root;
+    index->cfg.sizeScoped = sized;
     index->cfg.key = key;
     index->cfg.mode = "replay";
     index->cfg.systemMouse = true;
@@ -5804,8 +5846,8 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
         if (im.popup ? im.popupDepth < 1 : im.popupDepth != 0)
             return false;
         try {
-            const auto dir = programDirectory(cfg.root, programName(cfg.key,true), true);
             const Surface owner{im.rootWidth ? im.rootWidth : im.width, im.rootHeight ? im.rootHeight : im.height};
+            const auto dir=desktopProfile(cfg.root,cfg.key,owner.width,owner.height,cfg.sizeScoped);
             auto& reader = index->reader;
             if (!reader || !(reader->root == owner) || reader->programDir != dir) {
                 reader = std::make_unique<Session>(cfg,index->hooks);
@@ -5823,7 +5865,7 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
                 return !boxes.empty();
             };
             if (!fs::exists(file)) {
-                reader->blocks=readBlocks(dir);
+                reader->blocks=readBlocks(dir,cfg.sizeScoped);
                 reader->nodes.clear();
                 reader->outcomes.clear();
                 return manual();
@@ -5831,7 +5873,7 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
             require(fs::is_regular_file(file));
             const auto modified = fs::last_write_time(file);
             const auto size = fs::file_size(file);
-            auto current = readBlocks(dir);
+            auto current = readBlocks(dir,cfg.sizeScoped);
             if (reader->nodes.empty() || index->modified != modified || index->size != size || reader->blocks != current) {
                 reader->blocks = std::move(current);
                 reader->outcomes.clear();
@@ -5865,7 +5907,9 @@ ScreenInspector desktopInspector(const fs::path& root, const std::string& key, i
 // cache across K1QC windows. Probes, reports and observations do not use it.
 struct TextInputs {
     std::string key;
-    std::vector<Session::FieldAnswer> answers;
+    // Rules in a different size directory may have identical popup geometry.
+    // Pruning one directory's removed fields must leave all others intact.
+    std::map<std::pair<int,int>,std::vector<Session::FieldAnswer>> answers;
 };
 
 std::shared_ptr<TextInputs> makeTextInputs() {
@@ -5884,7 +5928,8 @@ Status run(const Config& requested, const Hooks& hooks) {
         saved.answers.clear();
         saved.key=cfg.key;
     }
-    return Session(cfg,hooks,&saved.answers).runSession();
+    const auto size=cfg.sizeScoped ? std::make_pair(cfg.clientWidth,cfg.clientHeight) : std::make_pair(0,0);
+    return Session(cfg,hooks,&saved.answers[size]).runSession();
 }
 } // namespace BOSS::Automation
 

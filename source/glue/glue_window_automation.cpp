@@ -366,6 +366,8 @@ struct Device {
 #if BOSS_WINDOWS
                 if(diagnostics && !diagnostics->uniformSeen && code=="uniform" &&
                    im.width>0 && im.height>0 && sint64(im.width)*im.height*3==rgb.Count()) {
+                    im.popup=isPopup();im.popupDepth=popupDepth;
+                    im.rootWidth=bounds.r-bounds.l;im.rootHeight=bounds.b-bounds.t;
                     diagnostics->uniformSeen=true;
                     im.rgb.assign(&rgb[0],&rgb[0]+rgb.Count());
                     diagnostics->uniform=std::move(im);
@@ -685,7 +687,7 @@ struct WindowGuides {
         if(!inspecting) {
             controls.clear();mapW=mapH=0;dirty=true;
             inspecting=std::make_shared<Inspection>(Inspection{target,view,box,frame,popup,depth,mask,
-                desktopInspector(root,target.profile(),mask)});
+                desktopInspector(root,target.profile(),mask,true)});
         }
         if(pending.valid()) {
             if(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
@@ -855,7 +857,8 @@ struct WindowGuides {
         catch(const std::runtime_error&) {return false;}
         return Utility::GetProgramBounds(tracking->token,box,&frame,&popup,nullptr,&tracking->popupDepth);
     }
-    void render(const Window& target,Viewport view,bool running,int stroke,int mask,const fs::path& root,int pointerSize) {
+    void render(const Window& target,Viewport view,bool running,int stroke,int mask,const fs::path& root,
+                int pointerSize,bool sizeMenuOpen) {
         std::lock_guard<std::mutex> guard(mutex);
         const bool check=!running && !root.empty() && mask>=0 && mask<=50 && !target.isOwn;
         if(!check) {
@@ -872,7 +875,9 @@ struct WindowGuides {
             if(owner && !captureExcluded) hideBoxes(true);
             return;
         }
-        const bool show=!running || canShow || !controls.empty() || shotUntil>0;
+        // The native outline sits above the widget. Keep measuring the client
+        // for syncSizes() while the menu is open, but never draw across it.
+        const bool show=!sizeMenuOpen && (!running || canShow || !controls.empty() || shotUntil>0);
         if(!show && !owner) outlined=excluded=0;
         if(owner && (!show || owner!=view.host) && !hideBoxes()) {
             align="ERR_GUIDES_HIDE";fit=-1;return;
@@ -1748,6 +1753,84 @@ struct PauseEditor {
     }
 };
 
+// Only canonical, physical client-size names qualify. The list is a snapshot:
+// a folder added or removed while a menu is open must not change a row's meaning.
+struct ClientSize {
+    int w=0,h=0;
+    bool valid() const {return w>=64 && h>=64 && w<=16384 && h<=16384 && 1LL*w*h<=25000000;}
+    bool operator==(const ClientSize& b) const {return w==b.w && h==b.h;}
+    bool operator!=(const ClientSize& b) const {return !(*this==b);}
+    string name() const {return std::to_string(w)+"x"+std::to_string(h);}
+    string label() const {return std::to_string(w)+" × "+std::to_string(h)+" px";}
+    static ClientSize parse(const string& s) {
+        const auto x=s.find('x');
+        if(x==string::npos || x==0 || x+1>=s.size() || s.size()>11) return {};
+        ClientSize result;
+        const auto a=std::from_chars(s.data(),s.data()+x,result.w);
+        const auto b=std::from_chars(s.data()+x+1,s.data()+s.size(),result.h);
+        if(a.ec!=std::errc{} || b.ec!=std::errc{} || a.ptr!=s.data()+x ||
+            b.ptr!=s.data()+s.size() || !result.valid() || result.name()!=s) return {};
+        return result;
+    }
+};
+
+// UI thread only. A requested size never becomes the current profile until
+// GetProgramBounds observes it. Never guess where a constrained window landed.
+struct SizeMenu {
+    static constexpr int pageSize=5;
+    std::vector<ClientSize> rows;
+    ClientSize current,requested;
+    int page=0;
+    bool open=false,fresh=false,ready=false,dirty=true;
+    long long deadline=0,nextCheck=0;
+    bool resizing() const {return requested.valid();}
+    int pages() const {return std::max(1,(int(rows.size())+pageSize-1)/pageSize);}
+    void close() {
+        if(open || !rows.empty()) dirty=true;
+        open=false;page=0;rows.clear();
+    }
+    void show(std::vector<ClientSize> data) {
+        rows=std::move(data);
+        auto at=std::find(rows.begin(),rows.end(),current);
+        page=at==rows.end()?0:int(at-rows.begin())/pageSize;
+        open=true;dirty=true;
+    }
+    ClientSize row(int index) const {
+        if(!open || index<0 || index>=pageSize || page*pageSize+index>=int(rows.size()))
+            throw std::runtime_error("ERR_SIZE_SELECTION");
+        return rows[page*pageSize+index];
+    }
+    void setReady(bool value) {
+        if(ready!=value) {ready=value;dirty=true;}
+        if(!ready) close();
+    }
+    void setFresh(bool value) {
+        if(fresh!=value) {fresh=value;dirty=true;}
+    }
+    void begin(ClientSize size,long long now) {
+        setReady(false);
+        requested=size;deadline=now+2000;dirty=true;
+    }
+    void finish() {requested={};deadline=0;dirty=true;}
+    template<class Put,class Number> void publish(bool loading,Put put,Number number) {
+        if(!dirty) return;
+        number("sizeNew",current.valid() && fresh?1:0);
+        number("sizeReady",ready?1:0);
+        number("sizeBusy",resizing() || loading?1:0);
+        number("sizeOpen",open?1:0);
+        number("sizeCount",int(rows.size()));
+        number("sizePage",page);number("sizePages",pages());
+        for(int slot=0;slot<pageSize;++slot) {
+            const auto key=std::to_string(slot);
+            const int i=page*pageSize+slot;
+            const bool has=open && i<int(rows.size());
+            put(("sizeRow"+key).c_str(),has?rows[i].label():string{});
+            number(("sizeActive"+key).c_str(),has && rows[i]==current?1:0);
+        }
+        dirty=false;
+    }
+};
+
 // UI-thread state only. Freeze a copy of the checked IDs in Config before launch.
 // The combo never interprets model text as an action or as a Zay expression.
 struct ScenarioPicker {
@@ -1924,33 +2007,176 @@ struct Runtime final {
     PauseEditor editor;
     std::atomic<bool> enteringText{false};
     std::mutex orderChange;
-    // bx261224 The idle frame already knows the exact client size. Look up its v4
-    // profile once per selection, size and mask, off the UI thread. Never open the
-    // program or capture a frame just to populate the two learned totals.
-    std::future<LearningCounts> pendingCounts;
-    int countWidth=0,countHeight=0,countMask=-1;
+    SizeMenu sizes;
+    // Invalidate the previous read without destroying a running std::async
+    // future on the UI thread. A slow read for A can never populate B.
+    struct CountsResult {
+        LearningCounts counts;
+        fs::path report;
+        bool error=false;
+    };
+    std::future<CountsResult> pendingCounts;
+    bool readNeeded=false,acceptCounts=false;
+    bool loadingCounts() const {return readNeeded || acceptCounts;}
+    void invalidateCounts(bool reload) {
+        readNeeded=reload;acceptCounts=false;sizes.dirty=true;
+    }
+    ClientSize probeClient() const {
+        Device observer(target,Viewport{Platform::GetWindowHandle(),{}});
+        rect128 box{};
+        if(!Utility::GetProgramBounds(observer.token,box)) throw std::runtime_error("ERR_SIZE_PROBE");
+        ClientSize size{box.r-box.l,box.b-box.t};
+        if(!size.valid()) throw std::runtime_error("ERR_ENGINE_TARGET_SIZE");
+        return size;
+    }
+    static bool sizeChild(const fs::path& folder,const fs::path& dir) {
+        return ClientSize::parse(dir.filename().u8string()).valid() && childDir(folder,dir);
+    }
+    static std::vector<ClientSize> knownSizes(const fs::path& app) {
+        std::vector<ClientSize> rows;
+        if(!fs::exists(app)) return rows;
+        for(const auto& entry:fs::directory_iterator(app,fs::directory_options::skip_permission_denied))
+            if(sizeChild(app,entry.path())) rows.push_back(ClientSize::parse(entry.path().filename().u8string()));
+        std::sort(rows.begin(),rows.end(),[](ClientSize a,ClientSize b){
+            return a.w!=b.w?a.w<b.w:a.h<b.h;
+        });
+        return rows;
+    }
+    void displayCounts() {
+        ZayWidgetDOM::SetValue(prefix+"screens",String::FromInteger(latest.screens));
+        ZayWidgetDOM::SetValue(prefix+"buttons",String::FromInteger(latest.buttons));
+    }
+    void changeClient(ClientSize size) {
+        if(size==sizes.current) return;
+        sizes.current=size;sizes.nextCheck=0;sizes.close();
+        picker=ScenarioPicker{};
+        if(listing==2 && !allPrograms) {reports.clear();listing=-1;}
+        latest=Status{};last.clear();seconds=0;
+        if(!review) message.clear();
+        invalidateCounts(true);
+        displayCounts();
+    }
     void refreshLearning() {
-        if(scope!="k1qc" || job!=Job::Idle || !target.id || target.isOwn ||
-            guides.fit<0 || guides.rootMask<0 || guides.rootMask>50 || targetClosed) return;
-        const bool same=countWidth==guides.rootW && countHeight==guides.rootH &&
-            countMask==guides.rootMask;
+        if(scope!="k1qc" || job!=Job::Idle || !target.id || target.isOwn || targetClosed ||
+           sizes.resizing() || !sizes.current.valid()) return;
         if(pendingCounts.valid()) {
             if(pendingCounts.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
-            const auto result=pendingCounts.get();
-            if(same) {
-                latest.screens=result.screens;
-                latest.buttons=result.buttons;
+            const auto r=pendingCounts.get();
+            if(acceptCounts) {
+                acceptCounts=false;sizes.dirty=true;
+                latest.screens=r.counts.screens;
+                latest.buttons=r.counts.buttons;
+                if(latest.folder.empty() && !r.report.empty()) latest.folder=r.report;
+                if(r.error) message="ERR_SIZE_READ";
+                displayCounts();
             }
         }
-        if(same) return;
-        const auto width=guides.rootW,height=guides.rootH,mask=guides.rootMask;
+        if(!readNeeded) return;
+        readNeeded=false;sizes.dirty=true;
+        if(sizes.fresh) return;
         try {
-            pendingCounts=std::async(std::launch::async,[root=directory(),key=target.profile(),mask,width,height] {
-                try {return desktopLearning(root,key,mask,width,height);}
-                catch(const std::exception&) {return LearningCounts{};}
+            pendingCounts=std::async(std::launch::async,[root=directory(),key=target.profile(),size=sizes.current,findReport=latest.folder.empty()] {
+                CountsResult r;
+                try {
+                    r.counts=desktopLearning(root,key,0,size.w,size.h,true);
+                    // Directory iteration is often oldest first. Only open files
+                    // for the newest viable report, not for every past run.
+                    if(findReport) {
+                        const auto app=programDirectory(root,programName(key,true),true);
+                        const auto dir=sizeDirectory(app,size.w,size.h);
+                        std::vector<fs::path> runs;
+                        if(fs::is_directory(dir))
+                            for(const auto& entry:fs::directory_iterator(dir,fs::directory_options::skip_permission_denied))
+                                if(entry.is_directory()) runs.push_back(entry.path());
+                        std::sort(runs.rbegin(),runs.rend());
+                        for(const auto& path:runs)
+                            if(childDir(dir,path) && hasReport(path) && !legacyRun(path)) {
+                                r.report=path;break;
+                            }
+                    }
+                } catch(const std::exception&) {r.error=true;}
+                return r;
             });
-            countWidth=width;countHeight=height;countMask=mask;
-        } catch(const std::exception&) {} // Optional preview. A run validates its own profile.
+            acceptCounts=true;
+        } catch(const std::exception&) {message="ERR_SIZE_READ";}
+    }
+    void publishSizes() {
+        sizes.publish(sizes.ready && loadingCounts(),[&](const char* key,const string& s) {
+            ZayWidgetDOM::SetValue(prefix+key,GlueText::literal(String(s.c_str())));
+        },[&](const char* key,int n) {
+            ZayWidgetDOM::SetValue(prefix+key,String::FromInteger(n));
+        });
+    }
+    void syncSizes(bool show) {
+        if(scope!="k1qc") return;
+        const auto now=nowMs();
+        const bool idle=job==Job::Idle && target.id && !target.isOwn && !targetClosed && !review;
+        const bool observed=show && guides.fit>=0 && !guides.extent.empty();
+        const ClientSize actual=observed ? ClientSize{guides.rootW,guides.rootH} : ClientSize{};
+        bool timeout=false;
+        if(sizes.resizing()) {
+            if(actual==sizes.requested) {
+                sizes.finish();
+                changeClient(actual);
+                message=statusMessage("INFO_SIZE_APPLIED",actual.label());
+            } else if(now>=sizes.deadline) {
+                sizes.finish();
+                timeout=true;
+            }
+        }
+        bool ready=idle && actual.valid() && !sizes.resizing();
+        if(ready) {
+            changeClient(actual);
+            if(now>=sizes.nextCheck) {
+                sizes.nextCheck=now+1000;
+                try {
+                    const auto app=programDirectory(directory(),program(),true);
+                    const bool fresh=!fs::exists(sizeDirectory(app,actual.w,actual.h));
+                    if(fresh!=sizes.fresh) {
+                        sizes.setFresh(fresh);invalidateCounts(true);
+                        if(fresh) {latest=Status{};last.clear();seconds=0;displayCounts();}
+                    }
+                } catch(const std::exception&) {
+                    ready=false;sizes.nextCheck=0;message="ERR_SIZE_READ";
+                }
+            }
+            refreshLearning();
+        }
+        if(timeout) message="ERR_SIZE_CONFIRM";
+        sizes.setReady(ready);
+        publishSizes();
+    }
+    void sizeCommand(const String& cmd,int slot) {
+        if(scope!="k1qc") throw std::runtime_error("ERR_SIZE_SELECTION");
+        if(cmd=="close") {sizes.close();publishSizes();return;}
+        if(job!=Job::Idle || !sizes.ready || sizes.resizing() || review || !target.id ||
+           target.isOwn || targetClosed) throw std::runtime_error("ERR_SIZE_SELECTION");
+        if(cmd=="open") {
+            auto rows=knownSizes(programDirectory(directory(),program(),true));
+            // Remove the existing layer before publishing the first menu frame.
+            {
+                std::lock_guard<std::mutex> guard(guides.mutex);
+                if(!guides.hideBoxes()) throw std::runtime_error("ERR_GUIDES_HIDE");
+            }
+            sizes.show(std::move(rows));
+        } else if(cmd=="select") {
+            const auto dest=sizes.row(slot);
+            sizes.close();
+            if(dest!=sizes.current) {
+                const auto app=programDirectory(directory(),program(),true);
+                if(!childDir(app,sizeDirectory(app,dest.w,dest.h)) || probeClient()!=sizes.current)
+                    throw std::runtime_error("ERR_SIZE_SELECTION");
+                if(!guides.reset(true)) throw std::runtime_error("ERR_GUIDES_CLEAR");
+                if(!Utility::ResizeProgramWindow(target.id,target.pid,target.path.c_str(),dest.w,dest.h))
+                    throw std::runtime_error("ERR_SIZE_RESIZE");
+                sizes.begin(dest,nowMs());
+                message=statusMessage("INFO_SIZE_PENDING",dest.label());
+            }
+        } else if(sizes.open && (cmd=="prev" || cmd=="next")) {
+            sizes.page=std::clamp(sizes.page+(cmd=="next"?1:-1),0,sizes.pages()-1);
+            sizes.dirty=true;
+        } else throw std::runtime_error("ERR_SIZE_SELECTION");
+        publishSizes();
     }
     // Only the worker writes incomingReview. finish() joins it before publishing.
     std::unique_ptr<ReviewCard> incomingReview,review;
@@ -1982,10 +2208,9 @@ struct Runtime final {
     void scenarioCommand(const String& cmd,int value) {
         if(!target.id) throw std::runtime_error("ERR_TARGET_REQUIRED");
         if(cmd=="list") {
-            Device observer(target);
-            if(!observer.checkBounds()) throw std::runtime_error(captureMessage("bounds"));
-            const auto& r=observer.bounds;
-            picker.load(scenarios(storage(program()),target.profile(),0,r.r-r.l,r.b-r.t),0);
+            const auto size=probeClient();
+            if(sizedStorage()) changeClient(size);
+            picker.load(scenarios(storage(program()),target.profile(),0,size.w,size.h,sizedStorage()),0);
         } else picker.change(cmd,value);
         refresh();
     }
@@ -2162,7 +2387,7 @@ struct Runtime final {
             const double ratio=Platform::Graphics::GetDevicePixelRatio();
             try {
                 const auto area=viewport(x,y,width,height,ratio);
-                const bool idle=inspect==1 && mask>=0 && mask<=50 && scope=="k1qc" &&
+                const bool idle=!sizes.open && !sizes.resizing() && inspect==1 && mask>=0 && mask<=50 && scope=="k1qc" &&
                     job==Job::Idle && !review && !targetClosed;
                 // A different app can move between the host and its owned popup
                 // without changing a single pixel of geometry. Check before any
@@ -2171,12 +2396,13 @@ struct Runtime final {
                     guides.reset(false);
                 else guides.render(target,area,job==Job::Run,std::clamp(int(std::round(2*ratio)),2,6),
                     mask,idle?directory():fs::path{},job==Job::Run && !done && !paused && !cancelled
-                        ? std::clamp(int(std::round(36*ratio)),20,96) : 0);
+                        ? std::clamp(int(std::round(36*ratio)),20,96) : 0,sizes.open);
             } catch(const std::runtime_error&) {
                 // A minimized or rebuilding host has no usable viewport.
                 guides.reset(false);
             }
         } else guides.reset(false);
+        syncSizes(show);
         // Avoid invalidating the widget on every paint while the guide is stationary.
         if(shownFit==-2 || shownExtent!=guides.extent) {
             shownExtent=guides.extent;
@@ -2226,7 +2452,8 @@ struct Runtime final {
         auto q=std::make_shared<PendingImage>();
         // Keep even an interrupted capture with the selected program.
         const auto root=directory();
-        const auto base=(scope=="k1qc")?programDirectory(root,program(),true):root.parent_path();
+        auto base=(scope=="k1qc")?programDirectory(root,program(),true):root.parent_path();
+        if(sizedStorage()) base=sizeDirectory(base,im.rootWidth,im.rootHeight);
         if(!fs::is_directory(base)) throw std::runtime_error("ERR_DATA_FOLDER_MISSING");
         auto folder=base/("capture-"+std::to_string(Utility::GetProcessID())+"-"+std::to_string(nowMs()));
         if(fs::is_symlink(base) || !fs::create_directory(folder)) throw std::runtime_error("ERR_DATA_FOLDER_TEMP");
@@ -2346,18 +2573,37 @@ struct Runtime final {
         for(unsigned char c:origin) key=(key^c)*1099511628211ull;
         return base/"ZayApp"/"Automation"/(std::to_string(key)+"_"+scope)/"Runs";
     }
+    bool sizedStorage() const {return BOSS_WINDOWS && scope=="k1qc";}
+    // This Windows layout is intentionally a fresh store. Do not copy, move
+    // or rewrite any former flat files or old site-scoped Runs directories.
     fs::path storage(const string& name) const {
         const auto root=directory();
-        if(scope=="k1qc") prepareStorage(root,directory(true),BOSS_WINDOWS);
+        if(sizedStorage()) {
+            if(fs::is_symlink(root)) throw std::runtime_error("ERR_DATA_FOLDER_PATH");
+            fs::create_directories(root);
+        } else if(scope=="k1qc") prepareStorage(root,directory(true),BOSS_WINDOWS);
         else migrateStorage(root,BOSS_WINDOWS,name);
         return root;
     }
     string program() const {
         return target.id?programName(target.profile(),BOSS_WINDOWS):string();
     }
+    fs::path selectedDirectory(const fs::path& app) const {
+#if BOSS_WINDOWS
+        if(sizedStorage()) {
+            // A stopped/closed target still owns its last run and reports.
+            const auto size=sizes.current.valid()?sizes.current:probeClient();
+            return sizeDirectory(app,size.w,size.h);
+        }
+#endif
+        return app;
+    }
     static string runLabel(const fs::path& dir,const fs::path& root) {
         if(dir.empty()) return {};
-        const auto name=dir.parent_path()==root?string("이전 기록"):dir.parent_path().filename().u8string();
+        const auto group=dir.parent_path();
+        if(group.parent_path().parent_path()==root)
+            return group.parent_path().filename().u8string()+" / "+group.filename().u8string()+" / "+dir.filename().u8string();
+        const auto name=group==root?string("이전 기록"):group.filename().u8string();
         return name+" / "+dir.filename().u8string();
     }
     bool stopping() {
@@ -2388,6 +2634,10 @@ struct Runtime final {
         if(job==Job::Run && !cancelled && problem.empty() && latest.phase=="error")
             review=std::move(incomingReview);
         incomingReview.reset();
+        if(job==Job::Run && sizedStorage()) {
+            sizes.nextCheck=0;
+            invalidateCounts(true);
+        }
 #endif
         if(job==Job::Run) ++ended;
         if(!problem.empty()) {
@@ -2404,6 +2654,8 @@ struct Runtime final {
         if(worker.joinable()) throw std::runtime_error("ERR_JOB_BUSY");
 #if BOSS_WINDOWS
         readMute();
+        if(sizes.resizing()) throw std::runtime_error("ERR_SIZE_PENDING");
+        sizes.setReady(false);
         if(!guides.reset(true)) throw std::runtime_error("ERR_GUIDES_CLEAR");
         clearReview();
 #endif
@@ -2446,6 +2698,9 @@ struct Runtime final {
         try {
             finish();
             if(!control && job!=Job::Idle) return false;
+#if BOSS_WINDOWS
+            if(!control && sizes.resizing()) return false;
+#endif
             f();return true;
         } catch(const fs::filesystem_error&) { message="ERR_STORAGE_FILE"; }
         catch(const std::exception& e) { message=safeStatus(e.what(),"ERR_REQUEST_FAILED"); }
@@ -2466,7 +2721,7 @@ struct Runtime final {
 #endif
         Status st;
 #if BOSS_WINDOWS
-        refreshLearning();
+        if(sizedStorage()) publishSizes();
 #endif
         string action;
         const bool live=job==Job::Run;
@@ -2537,7 +2792,11 @@ struct Runtime final {
         number("pixelRatio100",100);
         number("request",0);
 #endif
+#if BOSS_WINDOWS
+        number("busy",job!=Job::Idle || sizes.resizing());
+#else
         number("busy",job!=Job::Idle);
+#endif
         number("live", live);number("paused",paused);number("finished",ended);
         number("connected",connected);number("listing",listing);
         number("count",int(listing==2?reports.size():windows.size()));
@@ -2552,7 +2811,8 @@ struct Runtime final {
         putStatus("status",job==Job::Auth?"INFO_AGENT_AUTH_WAIT":live?st.reason:message);
         put("timing",duration(int(st.elapsed)));put("rate",factor(st.speed));
         put("remaining",duration(std::max(0,seconds-int(st.elapsed))));
-        put("place",st.folder.empty()?string():st.folder.parent_path().filename().u8string()+"/"+st.folder.filename().u8string());
+        put("place",st.folder.empty()?string():sizedStorage()?runLabel(st.folder,directory()):
+            st.folder.parent_path().filename().u8string()+"/"+st.folder.filename().u8string());
     }
     static bool legacyRun(const fs::path& dir) {
         // Older reports wrote this flag after the graph, near the end of the sorted JSON.
@@ -2601,15 +2861,28 @@ struct Runtime final {
             const auto name=allPrograms?string():program();
             const auto root=storage(name);
             if(fs::is_symlink(root)) throw std::runtime_error("ERR_DATA_FOLDER_PATH");
+            const auto collectRuns=[&](const fs::path& dir) {
+                for(const auto& run:fs::directory_iterator(dir,fs::directory_options::skip_permission_denied))
+                    if(childDir(dir,run.path()) && hasReport(run.path()) && !legacyRun(run.path()))
+                        reports.push_back(run.path());
+            };
             const auto collect=[&](const fs::path& dir) {
                 if(!childDir(root,dir)) return;
+#if BOSS_WINDOWS
+                if(sizedStorage()) {
+                    if(!allPrograms) {
+                        const auto size=selectedDirectory(dir);
+                        if(sizeChild(dir,size)) collectRuns(size);
+                    } else for(const auto& size:fs::directory_iterator(dir,fs::directory_options::skip_permission_denied))
+                        if(sizeChild(dir,size.path())) collectRuns(size.path());
+                    return;
+                }
+#endif
                 if(hasReport(dir)) {
                     if(scope!="k1qc" && allPrograms && !legacyRun(dir)) reports.push_back(dir);
                     return;
                 }
-                for(const auto& run:fs::directory_iterator(dir,fs::directory_options::skip_permission_denied))
-                    if(childDir(dir,run.path()) && hasReport(run.path()) && !legacyRun(run.path()))
-                        reports.push_back(run.path());
+                collectRuns(dir);
             };
             if(!allPrograms) collect(programDirectory(root,name,BOSS_WINDOWS));
             else if(fs::is_directory(root)) for(const auto& entry:fs::directory_iterator(root))
@@ -2664,12 +2937,14 @@ struct Runtime final {
             selected->path!=target.path || key!=target.learningKey) {
             textInputs.reset();
             picker=ScenarioPicker{};
+            sizes=SizeMenu{};
         }
 #endif
         target=selected?*selected:Window{};
 #if BOSS_WINDOWS
         target.learningKey=key;
-        countWidth=0; // Discard any asynchronous result for a previous selection.
+        sizes.close();sizes.setReady(false);sizes.nextCheck=0;
+        invalidateCounts(bool(selected));
         releaseOrder();
 #endif
         forgetRemovedRun();
@@ -2696,6 +2971,10 @@ struct Runtime final {
         if(selected) {
             dir=programDirectory(dir,name,true);
             fs::create_directory(dir);
+            if(sizedStorage()) {
+                const auto size=selectedDirectory(dir);
+                if(childDir(dir,size)) dir=size;
+            }
         }
         Platform::Popup::OpenProgramDialog(dir.make_preferred().u8string().c_str());
 #else
@@ -2708,12 +2987,14 @@ struct Runtime final {
             const auto name=program();
             if(name.empty()) throw std::runtime_error("ERR_FLOWMAP_TARGET");
             const auto root=storage(name);
-            const auto dir=programDirectory(root,name,BOSS_WINDOWS);
+            const auto app=programDirectory(root,name,BOSS_WINDOWS);
+            if(!childDir(root,app)) throw std::runtime_error("ERR_FLOWMAP_EMPTY");
+            const auto dir=selectedDirectory(app);
+            if(sizedStorage() && !childDir(app,dir)) throw std::runtime_error("ERR_FLOWMAP_EMPTY");
             const auto file=dir/"flowmap.html";
-            if(!childDir(root,dir)) throw std::runtime_error("ERR_FLOWMAP_EMPTY");
             if(fs::is_symlink(file)) throw std::runtime_error("ERR_FLOWMAP_PATH");
             // Rebuild from the program's history on explicit request, including pre-map runs.
-            if(!refreshFlowMap(dir,BOSS_WINDOWS))
+            if(!refreshFlowMap(dir,BOSS_WINDOWS,sizedStorage()))
                 throw std::runtime_error("ERR_FLOWMAP_HISTORY");
             if(fs::is_symlink(file) || !fs::is_regular_file(file) || fs::canonical(file).parent_path()!=fs::canonical(dir)
                 || !Platform::Popup::OpenLocalDocument(file.u8string().c_str()))
@@ -2726,9 +3007,13 @@ struct Runtime final {
         else if(listing==2 && index>=0 && size_t(index)<reports.size()) dir=reports[index];
         const auto root=directory();
         const auto parent=dir.parent_path();
-        const bool grouped=parent!=root && childDir(root,parent);
+        bool grouped=parent!=root && childDir(root,parent);
+#if BOSS_WINDOWS
+        if(sizedStorage()) grouped=childDir(root,parent.parent_path()) && sizeChild(parent.parent_path(),parent);
+#endif
         if(dir.empty() || fs::is_symlink(root) || (!grouped && (parent!=root || scope=="k1qc")) || !childDir(parent,dir) ||
-            (target.id && (index==-1 || !allPrograms) && parent!=programDirectory(root,program(),BOSS_WINDOWS)) ||
+            (target.id && (index==-1 || !allPrograms) &&
+             parent!=selectedDirectory(programDirectory(root,program(),BOSS_WINDOWS))) ||
             !hasReport(dir) || legacyRun(dir)) throw std::runtime_error("ERR_REPORT_MISSING");
         auto file=dir/"report.html";
         if(fs::canonical(file).parent_path()!=fs::canonical(dir)
@@ -2737,6 +3022,19 @@ struct Runtime final {
     void launch(Config cfg,Viewport view,bool virtualMouse) {
 #if BOSS_WINDOWS
         if(!cfg.observeOnly && targetClosed) reconnect();
+        if(sizedStorage()) {
+            if(sizes.resizing()) throw std::runtime_error("ERR_SIZE_PENDING");
+            // The worker restores a minimized real-mouse target before opening it.
+            // In that case pin the last known size until the restored bounds are available.
+            bool iconic=false;
+            const bool restoring=!virtualMouse && Utility::PrepareProgramWindow(target.id,target.pid,
+                target.path.c_str(),view.host,false,&iconic,nullptr) && iconic;
+            const auto size=restoring?sizes.current:probeClient();
+            if(sizes.current.valid() && size!=sizes.current && !picker.checked.empty() && cfg.mode=="replay")
+                throw std::runtime_error("ERR_SCENARIO_LIST");
+            if(size.valid()) changeClient(size);
+            cfg.sizeScoped=true;cfg.clientWidth=size.w;cfg.clientHeight=size.h;
+        }
         picker.apply(cfg);
 #endif
         cfg.app=target.exe;
@@ -2751,7 +3049,7 @@ struct Runtime final {
         }
         latest=std::move(initial);last.clear();message.clear();
 #if BOSS_WINDOWS
-        countWidth=0;
+        invalidateCounts(false);
 #endif
         sint64 owner=view.host;
 #if BOSS_WINDOWS
@@ -2771,6 +3069,13 @@ struct Runtime final {
             cfg.systemMouse=true;
 #endif
             Device dev(target,view,std::move(recover),[this]{return stopping();},owner,virtualMouse);
+            if(cfg.sizeScoped) {
+                if(!dev.checkBounds()) throw std::runtime_error("ERR_SIZE_PROBE");
+                const auto w=dev.bounds.r-dev.bounds.l,h=dev.bounds.b-dev.bounds.t;
+                if(cfg.clientWidth && (cfg.clientWidth!=w || cfg.clientHeight!=h))
+                    throw std::runtime_error("ERR_ENGINE_TARGET_CHANGED");
+                cfg.clientWidth=w;cfg.clientHeight=h;
+            }
             cfg.key=target.profile();
             Hooks hooks;
             hooks.encodePng=encodePng;
@@ -2826,7 +3131,14 @@ struct Runtime final {
                 sounds.play(AutomationSounds::Shutter);
             };
             if(!virtualMouse) hooks.restoreTarget=[&]{dev.restoreTarget();};
-            hooks.prepareInput=[&]{return dev.prepare(true);};
+            hooks.prepareInput=[&]{
+                // Boss2D verifies the original root and popup again immediately
+                // before dispatch. A bounds query on dev.token would disarm it.
+                if(cfg.sizeScoped && (dev.bounds.r-dev.bounds.l!=cfg.clientWidth ||
+                    dev.bounds.b-dev.bounds.t!=cfg.clientHeight))
+                    throw std::runtime_error("ERR_ENGINE_TARGET_CHANGED");
+                return dev.prepare(true);
+            };
 #endif
             hooks.cancel=[this]{return stopping();};
             hooks.paused=[this]{return paused.load();};
@@ -2972,6 +3284,22 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
 #endif
     },"","Windows에서 Esc, Pause 또는 Break 키를 누르고 있으면 1");
 #if BOSS_WINDOWS
+    z.AddGlue("window_sizes",ZAY_DECLARE_GLUE(p,state,publish) {
+        const bool valid=p.ParamCount()==1 || p.ParamCount()==2;
+        const bool ok=valid && state->request([&]{
+            const String cmd=p.Param(0).ToText();
+            if((cmd=="select")!=(p.ParamCount()==2)) throw std::runtime_error("ERR_SIZE_SELECTION");
+            const auto slot=p.ParamCount()==2?p.Param(1).ToInteger():0;
+            if(slot<0 || slot>=SizeMenu::pageSize) throw std::runtime_error("ERR_SIZE_SELECTION");
+            state->sizeCommand(cmd,int(slot));
+        });
+        if(!ok && state->usable()) {
+            state->sizes.close();
+            state->publishSizes();
+        }
+        publish(p,ok);
+    },"[Command:'open' or 'close' or 'prev' or 'next' or 'select']#[Row:0]",
+        "저장된 본창 내부 크기 목록과 선택. 현재 쪽의 0~4행을 선택하면 대상 창의 왼쪽 위를 유지하고 크기를 변경합니다.");
     z.AddGlue("window_outlines",ZAY_DECLARE_GLUE(p,state,publish) {
         publish(p,p.ParamCount()>=5 && p.ParamCount()<=7 && state->request([&]{
             const auto inspect=p.ParamCount()>5?p.Param(5).ToInteger():0;
@@ -2981,6 +3309,8 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
         },true));
     },"[Show:1][X][Y][Width][Height][Inspect:0][Reserved:0]","창 내부 논리 좌표에 대상과 탐색 영역 표시. 대기 중 Inspect=1이면 전체 화면을 저장된 화면과 로컬 비교. recognized는 일치 여부, extent는 실제 크기, align은 이동 안내, fit은 포함 여부, outlined는 현재 표시한 후보 수, excluded는 현재 화면에서 클릭을 제외한 후보 수");
 #else
+    z.AddGlue("window_sizes",ZAY_DECLARE_GLUE(p,publish){publish(p,false);},
+        "[Command:'open']#[Row:0]","Windows 전용 창 크기 선택");
     z.AddGlue("window_outlines",ZAY_DECLARE_GLUE(p,publish){publish(p,false);},
         "[Show:1][X][Y][Width][Height][Inspect:0][Reserved:0]","현재 환경에서 창 외곽선 표시를 지원하지 않습니다.");
 #endif

@@ -103,13 +103,17 @@ std::string programName(const std::string& path, bool desktop);
 std::string desktopLearningKey(const std::string& path, const std::string& title);
 // Resolve one direct child of the storage root. Reuse its original spelling.
 std::filesystem::path programDirectory(const std::filesystem::path& root, const std::string& name, bool desktop);
+// Resolve one physical client-size directory below the selected program.
+// This is a read-only path check. A chooser must not create a new profile.
+std::filesystem::path sizeDirectory(const std::filesystem::path& programDir, int width, int height);
 // Move old data only on first use. An existing root, even an empty one, is authoritative.
 void prepareStorage(const std::filesystem::path& root, const std::filesystem::path& legacy, bool desktop);
 // Compatibility for other automation views still using a site-specific Runs directory.
 void migrateStorage(const std::filesystem::path& root, bool desktop, const std::string& name = {});
 
 // Rebuild the local map from the selected program's saved reports and screenshot paths.
-bool refreshFlowMap(const std::filesystem::path& directory, bool desktop);
+// In sized mode the directory is the size directory itself, not the app root.
+bool refreshFlowMap(const std::filesystem::path& directory, bool desktop, bool sized=false);
 
 struct Image {
     int width=0, height=0;
@@ -171,6 +175,10 @@ struct Config {
     // Optional original K1QC title, frozen at selection. Never taken from a popup.
     std::string windowTitle{};
     ReportMessages reportMessages{};
+    // Windows K1QC pins a run to its selected main client, including when an
+    // owned dialog is the visible surface. All other hosts keep flat storage.
+    bool sizeScoped=false;
+    int clientWidth=0, clientHeight=0;
 };
 
 struct Status {
@@ -314,17 +322,17 @@ struct Hooks {
 // creating a run, decoding button patches, sending input or taking a capture.
 struct LearningCounts { int screens=0, buttons=0; };
 LearningCounts desktopLearning(const std::filesystem::path& root, const std::string& key,
-                               int legacyMask, int width, int height);
+                               int legacyMask, int width, int height, bool sized=false);
 
 // Verified desktop QA transitions in this program and root size. No input or writes.
 struct Scenario { std::string id, title, detail; };
 std::vector<Scenario> scenarios(const std::filesystem::path& root, const std::string& key,
-                                int legacyMask, int width, int height);
+                                int legacyMask, int width, int height, bool sized=false);
 
 // Read-only Windows matching. Use one inspector per selected executable.
 // On a miss the result is empty. Never analyzes, sends input or creates files.
 using ScreenInspector = std::function<bool(const Image&, std::vector<Outline>&)>;
-ScreenInspector desktopInspector(const std::filesystem::path& root, const std::string& key, int legacyMask);
+ScreenInspector desktopInspector(const std::filesystem::path& root, const std::string& key, int legacyMask, bool sized=false);
 
 // Local control map shared by tablet hosts.
 std::vector<Action> navigationControls(const std::string& text);
