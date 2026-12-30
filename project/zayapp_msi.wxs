@@ -1,0 +1,79 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ZayApp" Manufacturer="ZayApp" Version="$(ZayVersion)"
+           Language="1042" Codepage="949" Scope="perMachine" InstallerVersion="500"
+           UpgradeCode="11402F0D-DCBD-4B2A-B061-3965C55877EF">
+    <!-- A new package gets a fresh ProductCode. Keep the UpgradeCode stable. -->
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize"
+                  MigrateFeatures="no" IgnoreLanguage="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <!-- Same ProductCode (the very same MSI). Do not interfere with /x or upgrades. -->
+    <SetProperty Id="REINSTALL" Value="ALL" Before="CostInitialize" Sequence="both"
+                 Condition="Installed AND NOT (REMOVE OR UPGRADINGPRODUCTCODE OR REINSTALL OR ADDLOCAL OR ADDSOURCE OR ADVERTISE OR PATCH)" />
+
+    <StandardDirectory Id="TARGETDIR">
+      <Directory Id="ZayRootDir" Name="zayapp" ComponentGuidGenerationSeed="50354B34-A3B0-4A03-9D20-9EB6ED567797">
+        <Directory Id="ZayAssetsDir" Name="assets" />
+        <Directory Id="ZayBinDir" Name="bin_Release64" />
+      </Directory>
+    </StandardDirectory>
+    <SetProperty Id="ZayRootDir" Value="C:\zayapp" Before="CostFinalize" Sequence="both" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="ZayApp" Title="ZayApp" Level="1">
+      <ComponentGroupRef Id="ZayPayload" />
+      <ComponentRef Id="MachineProtocol" />
+      <ComponentRef Id="UserProtocol" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ZayPayload">
+      <Component Id="ZayAssetsFolder" Directory="ZayAssetsDir" Guid="90D2D645-BA7B-446C-92EC-63211507F5C6">
+        <CreateFolder />
+      </Component>
+      <Files Directory="ZayAssetsDir" Include="$(ZayRoot)/assets/**" />
+      <Files Directory="ZayBinDir" Include="$(ZayRoot)/bin_Release64/**">
+        <Exclude Files="$(ZayRoot)/bin_Release64/zayapp.exe" />
+      </Files>
+      <Component Id="ZayExecutable" Directory="ZayBinDir" Guid="*">
+        <File Id="ZayAppExe" Source="$(ZayRoot)/bin_Release64/zayapp.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <?ifdef UseAppIcon?>
+      <Icon Id="ZayApp.ico" SourceFile="$(ZayRoot)/common/windows/main.ico" />
+      <Property Id="ARPPRODUCTICON" Value="ZayApp.ico" />
+    <?endif?>
+  </Fragment>
+
+  <Fragment>
+    <!-- Machine fallback and the installing user's native BindUrlSchema location.
+         Separate components, no recursive removal of the protocol key. -->
+    <?foreach Hive in HKLM;HKCU?>
+      <?if $(Hive) = HKLM?>
+        <?define ProtocolComponent = MachineProtocol?>
+      <?else?>
+        <?define ProtocolComponent = UserProtocol?>
+      <?endif?>
+      <Component Id="$(ProtocolComponent)" Guid="*" Directory="ZayBinDir" Bitness="always64">
+        <?if $(Hive) = HKCU?>
+          <!-- Direct desktop link with an HKCU registry key path (ICE43).
+               No arguments or separate icon. The shell uses the EXE resource. -->
+          <Shortcut Id="ZayAppDesktop" Name="ZayApp" Directory="DesktopFolder"
+                    Advertise="no" Target="[#ZayAppExe]" WorkingDirectory="ZayBinDir" />
+        <?endif?>
+        <RegistryKey Root="$(Hive)" Key="Software\Classes\zayapp">
+          <RegistryValue Type="string" Value="URL:zayapp" />
+          <RegistryValue Type="string" Name="URL Protocol" Value="" />
+          <RegistryValue Type="string" Key="DefaultIcon" Value="&quot;[#ZayAppExe]&quot;,0" />
+          <RegistryValue Type="string" Key="shell" Value="open" />
+          <RegistryValue Type="string" Key="shell\open\command" KeyPath="yes"
+                         Value="&quot;[#ZayAppExe]&quot; {urlschema:zayapp} &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+      <?undef ProtocolComponent?>
+    <?endforeach?>
+  </Fragment>
+</Wix>

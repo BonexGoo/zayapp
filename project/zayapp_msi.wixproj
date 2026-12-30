@@ -1,0 +1,42 @@
+﻿<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <ProjectGuid>{7A65184D-5C9F-457D-B874-838E9E9DDE5A}</ProjectGuid>
+    <ZayVersion Condition="'$(ZayVersion)' == ''">2.2.2</ZayVersion>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <Platforms>x64</Platforms>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputType>Package</OutputType>
+    <OutputName>ZayApp_$(ZayVersion)_x64</OutputName>
+    <OutputPath>..\msi\$(Configuration)\</OutputPath>
+    <IntermediateOutputPath>obj\zayapp_msi\$(Configuration)\</IntermediateOutputPath>
+    <SuppressPdbOutput>true</SuppressPdbOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <ZayRoot>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..'))</ZayRoot>
+    <DefineConstants>$(DefineConstants);ZayVersion=$(ZayVersion);ZayRoot=$(ZayRoot)</DefineConstants>
+    <DefineConstants Condition="Exists('$(ZayRoot)\common\windows\main.ico')">$(DefineConstants);UseAppIcon=1</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="zayapp_msi.wxs" />
+    <None Include="zayapp_msi.md" />
+  </ItemGroup>
+
+  <!-- Re-scan after zayapp's post-build deployment, including on new/deleted files. -->
+  <Target Name="CheckZayAppPayload" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(Configuration)' != 'Release' Or '$(Platform)' != 'x64' Or '$(InstallerPlatform)' != 'x64'"
+           Text="Select Release | x64 to package ZayApp." />
+    <Error Condition="!Exists('$(ZayRoot)\bin_Release64\zayapp.exe')"
+           Text="Missing $(ZayRoot)\bin_Release64\zayapp.exe. Build zayapp (Release | x64) first." />
+    <Error Condition="!Exists('$(ZayRoot)\assets\')"
+           Text="Missing payload folder $(ZayRoot)\assets." />
+    <Warning Condition="!Exists('$(ZayRoot)\bin_Release64\platforms\qwindows.dll')"
+             Text="Check the Qt deployment. platforms\qwindows.dll was not found in bin_Release64." />
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Touch Files="$(IntermediateOutputPath)zayapp_msi.stamp" AlwaysCreate="true" />
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)zayapp_msi.stamp" />
+      <FileWrites Include="$(IntermediateOutputPath)zayapp_msi.stamp" />
+    </ItemGroup>
+    <Message Importance="high" Text="Packaging ZayApp $(ZayVersion) x64 from $(ZayRoot)\assets and $(ZayRoot)\bin_Release64" />
+  </Target>
+</Project>

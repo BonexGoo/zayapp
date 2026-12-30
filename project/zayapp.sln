@@ -10,6 +10,11 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "zayapp", "zayapp.vcxproj", 
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "boss2d", "..\..\Boss2D\project\boss2d.vcxproj", "{64B9A321-85F9-49FE-8F41-C4DE8136050C}"
 EndProject
+Project("{B7DD6F7E-DEF8-4E67-B5B7-07EF123DB6F0}") = "zayapp_msi", "zayapp_msi.wixproj", "{7A65184D-5C9F-457D-B874-838E9E9DDE5A}"
+	ProjectSection(ProjectDependencies) = postProject
+		{C8332454-4D7E-40CB-A0A3-8FA930D8BF7F} = {C8332454-4D7E-40CB-A0A3-8FA930D8BF7F}
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -44,6 +49,13 @@ Global
 		{64B9A321-85F9-49FE-8F41-C4DE8136050C}.Release|x64.Build.0 = Release|x64
 		{64B9A321-85F9-49FE-8F41-C4DE8136050C}.Release|x86.ActiveCfg = Release|Win32
 		{64B9A321-85F9-49FE-8F41-C4DE8136050C}.Release|x86.Build.0 = Release|Win32
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Debug|x64.ActiveCfg = Debug|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Debug|x86.ActiveCfg = Debug|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Release|Any CPU.ActiveCfg = Release|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Release|x64.ActiveCfg = Release|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Release|x64.Build.0 = Release|x64
+		{7A65184D-5C9F-457D-B874-838E9E9DDE5A}.Release|x86.ActiveCfg = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
