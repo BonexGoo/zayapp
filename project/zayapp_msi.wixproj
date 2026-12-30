@@ -1,7 +1,7 @@
 ﻿<Project Sdk="WixToolset.Sdk/5.0.2">
   <PropertyGroup>
     <ProjectGuid>{7A65184D-5C9F-457D-B874-838E9E9DDE5A}</ProjectGuid>
-    <ZayVersion Condition="'$(ZayVersion)' == ''">2.2.3</ZayVersion>
+    <ZayVersion Condition="'$(ZayVersion)' == ''">2.2.4</ZayVersion>
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Platforms>x64</Platforms>
     <InstallerPlatform>x64</InstallerPlatform>

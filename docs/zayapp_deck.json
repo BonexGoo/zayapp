@@ -1,21 +1,6 @@
 {
 	"list" :
 	[
-		{
-			"title" : "GRoom",
-			"script" : "groom.zay",
-			"dom" : "groom"
-		},
-		{
-			"title" : "Wood",
-			"script" : "filescope.zay",
-			"dom" : "filescope"
-		},
-		{
-			"title" : "MToon",
-			"script" : "mtoon.zay",
-			"dom" : "mtoon"
-		}
 	],
 	"focus" : -1,
 	"version" : "zayapp_deck_v1"

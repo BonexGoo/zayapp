@@ -1480,6 +1480,11 @@ void ZayAppData::PrepareGlueHost()
     // dependencies; this function has no module types or registration list.
     mGlueHost.Bind<std::shared_ptr<ZayGlueNativeState>()>("native.state",
         [this]()->std::shared_ptr<ZayGlueNativeState> { return mNativeState; });
+    #if BOSS_WINDOWS && !BOSS_WASM
+        // Native desktop build for trusted widgets. Applies to all loaded
+        // widgets, including those obtained from an external launch URL.
+        mGlueHost.Bind<bool()>("local.available", []()->bool { return true; });
+    #endif
     mGlueHost.Bind<void(uint64)>("view.update_until",
         [this](uint64 deadline)->void { if(mUpdateMsec < deadline) mUpdateMsec = deadline; });
 
@@ -2222,12 +2227,18 @@ bool ZayAppData::SetAppUrl(const String& url, SiteLoad mode)
         // 주소창 또는 프로토콜의 첫 HTTPS 인덱스 요청만 대상이다. HTTP에는 재시도가 없다.
         const bool TryHttps = (mode == SiteLoad::Address || mode == SiteLoad::AfterPaint)
             && RequestedUrl.Left(8).Lower() == "https://";
-        bool Refused = false;
-        chars DeckJson = TryHttps? Asset::TrySetWebFilesUrlWithStatus(RequestedUrl, Refused)
+        bool RetryHttp = false;
+        #if BOSS_ASSET_WEB_CONNECT_STATUS >= 2
+        chars DeckJson = TryHttps? Asset::TrySetWebFilesUrlForNavigation(RequestedUrl, RetryHttp)
                                  : Asset::TrySetWebFilesUrl(RequestedUrl);
-        if(!DeckJson && TryHttps && Refused)
+        #else
+        chars DeckJson = TryHttps? Asset::TrySetWebFilesUrlWithStatus(RequestedUrl, RetryHttp)
+                                 : Asset::TrySetWebFilesUrl(RequestedUrl);
+        #endif
+        if(!DeckJson && TryHttps && RetryHttp)
         {
             const String HttpSite = String("http://") + RequestedUrl.Offset(8);
+            BOSS_TRACE("[setappurl] HTTPS failed, retry once: %s", (chars)HttpSite);
             if(mode == SiteLoad::AfterPaint)
             {
                 QueueSiteAddress(HttpSite);

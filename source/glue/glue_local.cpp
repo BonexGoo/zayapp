@@ -43,8 +43,8 @@ String readText(const String& path) {
     return F::read(path);
 }
 
-// Permissions belong to the native host. Neither widget DOM nor command
-// line arguments can grant access. Never trust a widget-supplied URL.
+// One session per widget. The executable supplies its native operations.
+// A URL identifies the session and its saved settings, never an app exception.
 struct Binding {
     ZayGlue::Host host;
     String name, origin, root, statePath, stateBytes, syncName, syncText;
@@ -54,11 +54,11 @@ struct Binding {
     SitePicker::Session picker;
     String formMode;
     AppPreview::Session preview;
-    bool eligible=false, granted=false, asking=false;
+    bool initialized=false, enabled=true;
     bool current() const {
-        return eligible && host.IsAlive() && origin==cleanUrl(Asset::GetWebFilesUrl());
+        return initialized && host.IsAlive() && origin==cleanUrl(Asset::GetWebFilesUrl());
     }
-    bool allowed() const { return granted && current(); }
+    bool active() const { return enabled && current(); }
     String storagePath(const String& site) const {
         // Keep v0.7.0 deployment profiles and receipts in their original namespace.
         uint32 hash=2166136261u;
@@ -68,10 +68,14 @@ struct Binding {
     }
     String storageKey(const String& site) const { return "v1\n"+name+"\n"+site+"\n"; }
     void init() {
-        if(!AppSite::detail::validId(name))return;
-        eligible=true;
-        if(!current())return;
-        const auto file=storagePath(origin);
+        // Widget namespaces follow the deck format. Project creation has
+        // its own shorter identifier limit and does not govern a running app.
+        if(name.Length()>128 || !key(name) || name.Find(0,".")>=0)return;
+        if(!host.IsAlive() || origin!=cleanUrl(Asset::GetWebFilesUrl()))return;
+        // Hosts without a native service retain their built-in resources only.
+        const auto native=host.Find<bool()>("local.available");
+        if(native ? !(*native)() : origin.Length()!=0)return;
+        initialized=true;
         // Keep deployment settings for shortcuts upgraded from HTTP to HTTPS.
         String profile=origin;
         if(origin.Left(8)=="https://") {
@@ -80,30 +84,15 @@ struct Binding {
                F::file(storagePath(launch)+".deploy.json"))profile=launch;
         }
         deployment.init(storagePath(profile),storageKey(profile));
-        granted=!origin.Length() || (file.Length() && readText(file)==storageKey(origin));
     }
-    int status() const { return !current()?0:granted?2:1; }
-    int change(const String& lang,bool enable) {
-        if(!current() || asking || granted==enable)return status();
-        if(!origin.Length() && enable){granted=true;return status();}
-        const auto file=storagePath(origin);
-        if(!file.Length())return 3;
-        if(enable) {
-            const String title=lang=="ko"?u8"로컬 작업 허용":lang=="ja"?u8"ローカル作業の許可":"Allow local access";
-            const String question=lang=="ko"?u8"이 위젯이 로컬 파일을 읽고 쓰고, 로컬 AI 서비스를 시작하고 연결하도록 허용할까요?\n신뢰하는 사이트만 허용하세요. 이 주소의 선택을 기억합니다. 배포 대상은 설정에서 지정합니다.":
-                lang=="ja"?u8"このウィジェットにローカルファイルの読み書きとローカル AI サービスの起動と接続を許可しますか？\n信頼できるサイトにのみ許可してください。このアドレスの選択を記憶します。":
-                "Allow this widget to read and write local files and start or connect to local AI services?\nOnly allow sites you trust. Your choice is remembered for this address.";
-            asking=true;
-            const auto result=Platform::Popup::MessageDialog(title,origin+"\n"+name+"\n\n"+question,DBT_YesNo);
-            asking=false;
-            if(!current())return 0;
-            if(result!=0)return result==1?4:0;
-            if(!F::write(file,storageKey(origin)) || readText(file)!=storageKey(origin))return 3;
-            granted=true;
-        } else {
-            if(F::file(file) && !Platform::File::Remove(WString::FromChars(file)))return 3;
-            granted=false;
+    int status() const { return !current()?0:enabled?2:1; }
+    // Compatibility for older widgets. This only changes their own session.
+    int change(bool enable) {
+        if(!current() || enabled==enable)return status();
+        enabled=enable;
+        if(!enabled) {
             root.Empty(); statePath.Empty(); stateBytes.Empty(); syncName.Empty(); syncText.Empty();
+            secret.clear(); formMode.Empty(); picker=SitePicker::Session();
             preview.stop(); agent.reset();
         }
         return status();
@@ -143,7 +132,7 @@ struct AgentPump {
         for(const auto& weak:snapshot) {
             const auto job=weak.lock();
             if(!job || !job->agent.active())continue;
-            if(!job->allowed()) { job->agent.reset(); changed=true; }
+            if(!job->active()) { job->agent.reset(); changed=true; }
             else if(job->agent.advance())changed=true;
         }
         auto& jobs=pump.jobs;
@@ -248,26 +237,26 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     auto add=[&](chars name,int minCount,chars help,auto fn,bool needsFiles) {
         zay.AddGlue(name,ZAY_DECLARE_GLUE(p,b,minCount,fn,needsFiles) {
             auto hold=b;
-            if(p.ParamCount()<minCount || !(needsFiles?hold->allowed():hold->host.IsAlive())) {ok(p,false);return;}
+            if(p.ParamCount()<minCount || !(needsFiles?hold->active():hold->host.IsAlive())) {ok(p,false);return;}
             fn(*hold,p);
-        },help,"Local operations for trusted widgets");
+        },help,"Local operations for this widget");
     };
     auto bind=[&](chars name,int count,chars help,auto fn){add(name,count,help,fn,true);};
     auto bindText=[&](chars name,int count,chars help,auto fn){add(name,count,help,fn,false);};
-    zay.AddGlue("local_enabled",ZAY_DECLARE_GLUE(p,b){ok(p,b->allowed());},"","Check local capability grant");
+    zay.AddGlue("local_enabled",ZAY_DECLARE_GLUE(p,b){ok(p,b->active());},"","Check the local session");
     zay.AddGlue("local_access_state",ZAY_DECLARE_GLUE(p,b){
         if(p.CanReturn())p.Return(String::FromInteger(b->status()));
-    },"","Local access: unavailable, ask or allowed");
+    },"","Local session: 0 unavailable, 1 inactive, 2 active");
     zay.AddGlue("local_access_origin",ZAY_DECLARE_GLUE(p,b){
         answer(p,b->current()?b->origin:String());
-    },"","Current eligible site");
+    },"","Current session address");
     zay.AddGlue("local_access",ZAY_DECLARE_GLUE(p,b){
         auto hold=b;
         const String requested=arg(p,1);
         if(p.ParamCount()!=2 || (requested!="1" && requested!="0")){ok(p,false);return;}
-        const auto result=hold->change(arg(p,0),requested=="1");
+        const auto result=hold->change(requested=="1");
         if(p.CanReturn())p.Return(String::FromInteger(result));
-    },"[Language][Enable]","Request or revoke local access for this widget");
+    },"[Language][Enable]","Enable or stop this widget session (language retained for compatibility)");
     bind("local_mount",1,"[Folder]",[](Binding& w,const P& p){
         auto root=F::join(arg(p,0),"",false);
         if(root.Length()<=3){answer(p,"");return;}
@@ -313,9 +302,14 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     // Compare raw editor comments. Solver text may have different escaping.
     bind("local_sync",2,"[Path][Comment]",[](Binding& w,const P& p){
         if(!w.dom(arg(p,1)).Length()) {ok(p,false);return;}
-        const auto name=w.root+"/"+arg(p,0),raw=w.memo(arg(p,1));
-        if(name==w.syncName&&raw==w.syncText) {ok(p,true);return;}
-        bool saved=F::write(w.path(arg(p,0)),raw);
+        const auto name=w.path(arg(p,0)),raw=w.memo(arg(p,1));
+        if(!name.Length()){ok(p,false);return;}
+        if(name==w.syncName && raw==w.syncText && F::file(name)) {
+            bool read=false;
+            const auto current=F::readChecked(name,read);
+            if(!read || current==raw){ok(p,read);return;}
+        }
+        const bool saved=F::write(name,raw);
         if(saved){w.syncName=name;w.syncText=raw;}
         ok(p,saved);
     });
@@ -331,7 +325,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         String absolute,shortName;
         auto out=w.dom(arg(p,0)); if(!out.Length())return;
         DOM::RemoveVariables(out+".");
-        if(!Platform::Popup::FileDialog(DST_FileOpen,absolute,&shortName,"Open")||!w.allowed())return;
+        if(!Platform::Popup::FileDialog(DST_FileOpen,absolute,&shortName,"Open")||!w.active())return;
         if(!F::file(absolute))return;
         uint64 size=0;
         if(Platform::File::GetAttributes(WString::FromChars(absolute),&size)<0 || !size || size>8u*1024u*1024u)return;
@@ -490,11 +484,12 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     });
     //bx261219  File and connection editors are rendered in the widget.
     // A cached legacy widget cannot reopen the old platform configuration UI.
-    bind("site_configure",2,"[Deprecated][Language]",[](Binding&,const P& p){answer(p,"version");});
+    bindText("site_configure",2,"[Deprecated][Language]",[](Binding&,const P& p){answer(p,"version");});
     //bx261219 Extend an existing binding so older hosts can still load the widget.
-    bind("site_inputs",0,"#[Operation][Id][Output|Revision][Request|Meta]",[](Binding& w,const P& p){
+    bindText("site_inputs",0,"#[Operation][Id][Output|Revision][Request|Meta]",[](Binding& w,const P& p){
         const auto op=arg(p,0),id=arg(p,1);
         if(!op.Length())ok(p,true);
+        else if(!w.active()) {ok(p,false);return;}
         else if(op=="brain")answer(p,SiteBrain::enabled(w.root)?"local-v1":"off");
         else if(op=="brain.recall") {
             ok(p,w.put(arg(p,2),SiteBrain::recall(w.root,id,w.memo(arg(p,3)))));
@@ -573,11 +568,11 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     // edit_box has a clipboard-copy path and stores its text in the document.
     zay.AddComponent(ZayExtend::ComponentType::ContentWithParameter,"site_password",
         ZAY_DECLARE_COMPONENT(panel,p,b) {
-            if(p.ParamCount()==1 && b->allowed() && b->formMode.Length()) {
+            if(p.ParamCount()==1 && b->active() && b->formMode.Length()) {
                 const String ui=b->name+".gz_secret";
                 const bool focus=(panel.state(ui)&PS_Captured)!=0;
                 ZAY_INNER_UI_SCISSOR(panel,0,ui,ZAY_GESTURE_VNTXY(v,n,t,x,y,b) {
-                    if(!b->allowed() || !b->formMode.Length())return;
+                    if(!b->active() || !b->formMode.Length())return;
                     if(t==GT_Pressed)v->setCapture(n);
                     else if(t==GT_KeyPressed) {
                         if(y==13 || y==27 || x==16777216 || x==16777220 || x==16777221)
@@ -614,7 +609,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     });
     bind("site_preview_tick",0,"",[](Binding& w,const P& p){ok(p,w.preview.tick());});
     //bx261221 A capture source is native and scoped to this widget. It accepts no
-    // widget path, prompt or DOM result. Local file access still requires allowed().
+    // widget path, prompt or DOM result. Local file access still requires active().
     AgentClient::CaptureCall capture;
     if(auto slot=ctx.host.Find<AgentClient::CaptureCall&()>("agent.capture."+ctx.viewname))
         capture=(*slot)();
@@ -629,7 +624,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
                     capture(action,std::shared_ptr<AgentClient::Session>(b,&w.agent)));
                 return;
             }
-            if(!p.ParamCount() || !w.allowed()) {ok(p,false);return;}
+            if(!p.ParamCount() || !w.active()) {ok(p,false);return;}
             const String out=w.dom(arg(p,0));
             if(!out.Length())return;
             if(String(action)=="status" && arg(p,1)=="cancel") {
@@ -645,11 +640,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
                 if(state!="missing" && state!="installerror")return;
             } else if(String(action)=="install") {
                 if(arg(p,1).Length()==0 || DOM::GetValue(out+".busy").ToInteger()!=0)return;
-                const String lang=arg(p,1);
-                const String prompt=lang=="ko"?u8"npm으로 OpenAI Codex CLI를 현재 사용자용 폴더에 설치하고 실행할까요?":
-                    lang=="ja"?u8"npm で OpenAI Codex CLI をユーザー専用フォルダーにインストールして起動しますか？":
-                    "Install OpenAI Codex CLI in your user folder via npm and start it?";
-                if(Platform::Popup::MessageDialog("OpenAI Codex CLI",prompt,DBT_YesNo)!=0 || !w.allowed())return;
+                if(!w.active())return;
             }
             std::vector<String> attachments;
             const String list=w.dom(arg(p,2));

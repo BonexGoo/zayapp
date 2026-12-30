@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-rem Index files under this BAT folder, excluding dot folders and nested index roots.
+rem Only index public AppSite asset folders. Skip private folders.
 rem Usage: rebuild_zayapp_index.bat [--no-pause]
 set "ZAYAPP_INDEX_SELF=%~f0"
 set "ZAYAPP_INDEX_ROOT=%~dp0"
@@ -44,8 +44,10 @@ try {
     $skippedIndexRoots = 0
     $indexBuilderName = 'rebuild_zayapp_index.bat'
 
-    # Select folders dynamically. Files directly beside this BAT are excluded.
+    # Public AppSite v1 assets only, never the private project folder.
+    $publicDirs = @('apng', 'font', 'image', 'sound', 'widget')
     foreach ($folder in $rootInfo.GetDirectories()) {
+        if ($publicDirs -cnotcontains $folder.Name) { continue }
         if (($folder.Attributes -band $reparsePoint) -ne 0) {
             $skippedLinks++
             continue
@@ -68,6 +70,7 @@ try {
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         foreach ($item in $directory.GetFileSystemInfos()) {
+            if ($item.Name.StartsWith('.', [StringComparison]::Ordinal)) { continue }
             $item.Refresh()
             if (-not $item.Exists) {
                 throw ('An item disappeared during the scan: ' + $item.FullName)
