@@ -3,6 +3,7 @@
 #include "glue/zayglue.hpp"
 
 #include <resource.hpp>
+#include <boss_asset.hpp>
 #include <format/boss_bmp.hpp>
 #include <string>
 #include <memory>
@@ -91,8 +92,8 @@ namespace
         return State;
     }
 
-    // zayapp://open/v1/<요청 ID>/<확인값>/<현재 페이지 전체의 Base64URL>
-    // URL의 대소문자, 이미 이스케이프된 값, 쿼리와 프래그먼트를 그대로 보존한다.
+    // 공유 주소는 zayapp://호스트/경로/?app=앱ID 형식이다.
+    // 웹에서만 끝에 실행 확인 정보를 붙인다. 대상 사이트의 쿼리나 경로로 전달하지 않는다.
     struct WebLaunch
     {
         String mPage, mElement, mValue, mSite, mApp;
@@ -100,96 +101,163 @@ namespace
         bool mPending {false};
         bool mRendered {false};
 
-        static bool DecodePage(const std::string& text, std::string& page)
+        static bool ValidText(const std::string& s)
         {
-            if(text.empty() || text.size() > 21846 || text.size() % 4 == 1) return false;
-            const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            unsigned bits = 0, count = 0;
-            for(char c : text)
+            for(size_t i = 0; i < s.size(); ++i)
             {
-                const auto digit = alphabet.find(c);
-                if(digit == std::string::npos) return false;
-                bits = (bits << 6) | unsigned(digit);
-                count += 6;
-                if(count < 8) continue;
-                count -= 8;
-                const auto byte = (bits >> count) & 255;
-                if(byte <= 32 || byte >= 127 || byte == '"' || byte == '\\') return false;
-                page.push_back(char(byte));
-            }
-            return (bits & ((1u << count) - 1)) == 0;
-        }
-
-        static bool DecodeQuery(const std::string& text, String& result)
-        {
-            // FromUrlString은 '+'와 %HH를 한 번만 복원한다. 불완전한 이스케이프는 먼저 거른다.
-            for(size_t i = 0; i < text.size(); ++i)
-            if(text[i] == '%')
-            {
-                if(i + 2 >= text.size() || text.find_first_not_of("0123456789abcdefABCDEF", i + 1) < i + 3
-                    || text[i + 1] == '0' || text[i + 1] == '1'
-                    || (text[i + 1] == '7' && (text[i + 2] == 'F' || text[i + 2] == 'f'))) return false;
+                const unsigned char c = s[i];
+                if(c <= 32 || c >= 127 || c == '"' || c == '\\' || c == '<' || c == '>') return false;
+                if(c != '%') continue;
+                if(i + 2 >= s.size() || s.find_first_not_of("0123456789abcdefABCDEF", i + 1) < i + 3
+                    || s[i + 1] == '0' || s[i + 1] == '1'
+                    || (s[i + 1] == '7' && (s[i + 2] == 'F' || s[i + 2] == 'f'))) return false;
                 i += 2;
             }
-            result = String::FromUrlString(text.c_str());
+            return true;
+        }
+
+        static bool ValidAuthority(const std::string& host)
+        {
+            if(host.empty()) return false;
+            size_t end = host.find(':');
+            if(host[0] == '[')
+            {
+                const auto close = host.find(']');
+                if(close == std::string::npos || close < 3 || host.find(':') >= close
+                    || host.find_first_not_of("0123456789abcdefABCDEF:.", 1) < close) return false;
+                if(close + 1 == host.size()) return true;
+                end = close + 1;
+                if(host[end] != ':') return false;
+            }
+            else
+            {
+                const auto name = host.substr(0, end);
+                if(name.empty() || name.size() > 254 || name.front() == '.' || name.find("..") != std::string::npos
+                    || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != std::string::npos)
+                    return false;
+                if(end == std::string::npos) return true;
+            }
+            if(end + 1 == host.size() || host.size() - end > 6) return false;
+            unsigned port = 0;
+            for(size_t i = end + 1; i < host.size(); ++i)
+            {
+                if(host[i] < '0' || host[i] > '9') return false;
+                port = 10 * port + unsigned(host[i] - '0');
+            }
+            return 0 < port && port <= 65535;
+        }
+
+        static bool ValidPath(const std::string& path)
+        {
+            // 브라우저가 해석하는 상위 디렉터리 표기를 원격 앱의 기준 경로로 쓰지 않는다.
+            for(size_t begin = 0; begin < path.size();)
+            {
+                const auto end = path.find('/', begin);
+                const auto segment = path.substr(begin, end - begin);
+                if(segment.size() <= 6)
+                {
+                    const String part = String::FromUrlString(segment.c_str());
+                    if(part == "." || part == "..") return false;
+                }
+                if(end == std::string::npos) break;
+                begin = end + 1;
+            }
             return true;
         }
 
         bool Read(chars argument)
         {
-            const std::string link(argument? argument : "");
-            if(link.size() <= 74 || link.compare(0, 8, "open/v1/") || link[40] != '/' || link[73] != '/') return false;
-            const auto id = link.substr(8, 32), value = link.substr(41, 32);
-            if(id == value || (id + value).find_first_not_of("0123456789abcdef") != std::string::npos) return false;
-            std::string page;
-            if(!DecodePage(link.substr(74), page)) return false;
-            if(page.compare(0, 8, "https://") && page.compare(0, 7, "http://")) return false;
-            const auto host = page.find("//") + 2, path = page.find('/', host);
-            if(path == std::string::npos) return false;
-
-            // URLSearchParams.get과 동일하게 첫 값만 쓴다. # 이후와 중첩 URL은 다시 해석하지 않는다.
-            const auto address = page.substr(0, page.find('#'));
-            const auto query = address.find('?');
-            bool hasSite = false, hasApp = false;
-            if(query != std::string::npos)
-            for(size_t begin = query + 1; begin < address.size();)
+            *this = WebLaunch();
+            std::string link(argument? argument : "");
+            if(link.empty() || link.size() > 16470) return false;
+            std::string scheme = "https", id, proof;
+            const std::string marker = "#zayapp-ack=";
+            const auto ack = link.rfind(marker);
+            const bool web = ack != std::string::npos;
+            if(web)
             {
-                const auto end = address.find('&', begin);
-                const auto item = address.substr(begin, end - begin);
+                // 마지막 접미사만 벗겨 원래 페이지의 fragment와 % 이스케이프를 보존한다.
+                const std::string fields = link.substr(ack + marker.size());
+                const auto dot = fields.find('.');
+                scheme = fields.substr(0, dot);
+                if((scheme != "https" && scheme != "http") || fields.size() != dot + 66
+                    || fields[dot + 33] != '.') return false;
+                id = fields.substr(dot + 1, 32);
+                proof = fields.substr(dot + 34);
+                if(id == proof || (id + proof).find_first_not_of("0123456789abcdef") != std::string::npos)
+                    return false;
+                link.resize(ack);
+            }
+
+            const std::string page = scheme + "://" + link;
+            if(page.size() > 16384 || !ValidText(page)) return false;
+            const auto pathEnd = link.find_first_of("?#");
+            const auto path = link.substr(0, pathEnd);
+            if(!ValidAuthority(path.substr(0, path.find('/'))) || !ValidPath(path)) return false;
+            std::string site, app;
+            const auto address = link.substr(0, link.find('#'));
+            const auto query = address.find('?');
+            bool hasApp = false, hasSite = false;
+            for(size_t pos = query == std::string::npos? address.size() : query + 1; pos < address.size();)
+            {
+                const auto end = address.find('&', pos);
+                const auto item = address.substr(pos, end - pos);
                 const auto eq = item.find('=');
-                String key;
-                if(!DecodeQuery(item.substr(0, eq), key)) return false;
-                const auto data = (eq == std::string::npos)? std::string() : item.substr(eq + 1);
-                if(key == "url" && !hasSite)
+                const String key = String::FromUrlString(item.substr(0, eq).c_str());
+                if(key == "app" || key == "url")
                 {
-                    if(!DecodeQuery(data, mSite)) return false;
-                    hasSite = true;
-                }
-                else if(key == "app" && !hasApp)
-                {
-                    if(!DecodeQuery(data, mApp)) return false;
-                    hasApp = true;
+                    const auto raw = eq == std::string::npos? std::string() : item.substr(eq + 1);
+                    const String value = String::FromUrlString(raw.c_str());
+                    if(key == "app")
+                    {
+                        if(hasApp) return false;
+                        hasApp = true;
+                        app = (chars) value;
+                    }
+                    else
+                    {
+                        // 직접 입력한 주소는 주소에 보이는 호스트만 연다.
+                        if(!web || hasSite) return false;
+                        hasSite = true;
+                        site = (chars) value;
+                    }
                 }
                 if(end == std::string::npos) break;
-                begin = end + 1;
+                pos = end + 1;
             }
-            mSite = mSite.Trim();
-            if(!mSite.Length())
-            {
-                // WASM에서 url 생략 시의 new URL('./', location.href)와 같은 디렉터리.
-                const auto folder = address.substr(0, query);
-                mSite = folder.substr(0, folder.rfind('/') + 1).c_str();
-            }
-            const std::string site((chars) mSite), app((chars) mApp);
-            if(site.compare(0, 8, "https://") && site.compare(0, 7, "http://")) return false;
-            const auto first = site.find("//") + 2;
-            const auto authority = site.substr(first, site.find_first_of("/?#", first) - first);
-            if(authority.empty() || authority.find('@') != std::string::npos || site.find_first_of("\\\" ") != std::string::npos) return false;
             if(app.size() > 128 || app.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
                 return false;
-            mPage = page.c_str();
-            mElement = ("zayapp_ack_" + id).c_str();
-            mValue = value.c_str();
+            if(site.empty())
+            {
+                auto directory = path;
+                const auto last = path.rfind('/');
+                if(last == std::string::npos) directory += '/';
+                else if(path.back() != '/')
+                {
+                    const auto file = path.substr(last + 1);
+                    if(web || file == "index.html" || file == "index.htm") directory.resize(last + 1);
+                    else directory += '/';
+                }
+                // 실행을 요청한 페이지의 전송 방식과 관계없이 대상은 HTTPS부터 연다.
+                site = "https://" + directory;
+            }
+            else
+            {
+                // 웹 런처의 url=은 한 번만 디코딩한다. 웹의 app=과 대상 사이트를 분리한다.
+                if(!ValidText(site) || (site.compare(0, 8, "https://") && site.compare(0, 7, "http://"))) return false;
+                if(site.compare(0, 7, "http://") == 0) site.replace(0, 7, "https://");
+                const auto begin = site.find("//") + 2;
+                const auto root = site.substr(begin, site.find_first_of("?#", begin) - begin);
+                if(!ValidAuthority(root.substr(0, root.find('/'))) || !ValidPath(root)) return false;
+            }
+            if(web)
+            {
+                mPage = page.c_str();
+                mElement = ("zayapp_ack_" + id).c_str();
+                mValue = proof.c_str();
+            }
+            mSite = site.c_str();
+            mApp = app.c_str();
             mOpening = true;
             return true;
         }
@@ -219,6 +287,9 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
     if(type == CT_Tick)
     {
         const uint64 TickBeginMsec = Platform::Utility::CurrentTimeMsec();
+        #if BOSS_WINDOWS
+            m->ProcessSiteAddress(CurMsec);
+        #endif
         {
             // 상태 업데이트
             static sint32 gOSScale = 0; const sint32 OSScale = Platform::Utility::GetOSScale();
@@ -416,7 +487,7 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
         m->UpdateModifiedDoms();
         m->InitWidget(&m->mMainWidget, "main");
         m->mMainWidget.Reload("main/widget/main.zay");
-        // initappdeck()이 끝난 상태. 시작 시 홈을 거치지 않고 단독 앱을 바로 적용한다.
+        // 직접 링크는 주소를 그린 뒤 다음 틱에 앱을 연다.
         AppWindow().Sync();
         m->mMainWidget.UpdateAtlas(R::PrintUpdatedAtlas(true));
         Platform::File::EnumStorage();
@@ -734,6 +805,7 @@ ZAY_VIEW_API OnRender(ZayPanel& panel)
         auto& Link = WebLink();
         Link.mRendered = false;
         const bool Rendered = m->mMainWidget.Render(panel);
+        if(m->mNextSite.Length()) m->mSitePainted = true;
     #else
         m->mMainWidget.Render(panel);
     #endif
@@ -1316,6 +1388,44 @@ static sint32 CreateAppShortcut(const String& id, const String& url)
     #endif
 }
 
+static void ShowSiteAddress(const String& address)
+{
+    String Literal = address;
+    Literal.Replace("\\", "\\\\"); Literal.Replace("'", "\\'");
+    ZayWidgetDOM::SetComment("main_browser.url", address);
+    ZayWidgetDOM::SetValue("main_browser.url.text", '\'' + Literal + '\'');
+}
+
+#if BOSS_WINDOWS
+void ZayAppData::QueueSiteAddress(const String& address)
+{
+    // 주소 표시 → 그리기 → 다음 틱에서 접속. 대기 중 다시 입력하면 마지막 주소만 처리한다.
+    mNextSite = address;
+    mSitePainted = false;
+    mSiteDeadline = Platform::Utility::CurrentTimeMsec() + 500;
+    ZayWidgetDOM::SetValue("program.appurl_ok", "0");
+    ZayWidgetDOM::SetValue("program.appurl_error", "''");
+    ShowSiteAddress(address);
+    invalidate(2);
+}
+
+void ZayAppData::ProcessSiteAddress(uint64 now)
+{
+    if(!mNextSite.Length()) return;
+    // 최소화 상태에서 그리기가 생략되어도 실행은 진행한다.
+    if(!mSitePainted && now < mSiteDeadline) return;
+    const String Requested = mNextSite;
+    mNextSite.Empty();
+    // 대기열의 첫 요청은 항상 HTTPS이다. HTTP 주소는 연결 거부 뒤 한 번만 들어온다.
+    const SiteLoad Mode = Requested.Left(7) == "http://"? SiteLoad::HttpRetry : SiteLoad::AfterPaint;
+    const bool Opened = SetAppUrl(Requested, Mode);
+    if(mNextSite.Length()) return; // HTTP 재시도도 주소창을 먼저 갱신한다.
+    auto& Link = WebLink();
+    if(Link.mOpening) FinishAppDeck(Opened, Link.mApp);
+    else AppWindow().Sync();
+}
+#endif
+
 void ZayAppData::InitAppDeck()
 {
     // 실행 인자의 사이트를 먼저 열고 그 Deck에서만 앱을 선택한다.
@@ -1326,8 +1436,8 @@ void ZayAppData::InitAppDeck()
         auto& Link = WebLink();
         if(Link.mOpening)
         {
-            Url = Link.mSite;
-            Id = Link.mApp;
+            QueueSiteAddress(Link.mSite);
+            return;
         }
     #endif
     if(!Url.Length())
@@ -1340,10 +1450,18 @@ void ZayAppData::InitAppDeck()
             if(!Url.Length()) Url="https://bonexgoo.github.io/zayapp/";
         #endif
     }
-    const bool Opened=SetAppUrl(Url);
+    #if BOSS_WINDOWS
+        mNextSite.Empty();
+    #endif
+    FinishAppDeck(SetAppUrl(Url), Id);
+}
+
+void ZayAppData::FinishAppDeck(bool Opened, const String& Id)
+{
     const sint32 Index=Opened? FindAppIndex(Id) : -1;
     #if BOSS_WINDOWS
-        Link.mPending = Link.mOpening && Opened && (!Id.Length() || Index >= 0);
+        auto& Link = WebLink();
+        Link.mPending = Link.mOpening && Link.mElement.Length() && Opened && (!Id.Length() || Index >= 0);
         Link.mOpening = false;
     #endif
     ZayWidgetDOM::SetValue("deck.focus",String::FromInteger(Index));
@@ -1435,9 +1553,39 @@ void ZayAppData::PrepareGlueHost()
     mGlueHost.Bind<void()>("app.init_deck",
         [this]()->void { InitAppDeck(); });
 
+    #if BOSS_WINDOWS
+        // 주소창의 Enter와 이동 버튼은 동일한 무인자 setappurl()을 사용한다.
+        mGlueHost.Bind<bool(const String&, bool)>("app.submit_address",
+            [this](const String& url, bool needResult)->bool
+            {
+                mNextSite.Empty();
+                auto& Link = WebLink();
+                Link.mOpening = Link.mPending = false;
+                String Site = CompleteAppSiteAddress(url);
+                if(Site.Left(9).Lower() == "zayapp://")
+                {
+                    if(!Link.Read(Site.Offset(9))) return false;
+                    Site = Link.mSite;
+                }
+                if(!needResult && Site.Left(8).Lower() == "https://")
+                {
+                    QueueSiteAddress(Site);
+                    return true;
+                }
+                const bool Opened = SetAppUrl(Site, SiteLoad::Address);
+                if(Link.mOpening) FinishAppDeck(Opened, Link.mApp);
+                else AppWindow().Sync();
+                return Opened;
+            });
+    #endif
+
     mGlueHost.Bind<bool(const String&)>("app.set_url",
         [this](const String& url)->bool
         {
+            #if BOSS_WINDOWS
+                mNextSite.Empty();
+                WebLink().mOpening = WebLink().mPending = false;
+            #endif
             const bool opened = SetAppUrl(url);
             AppWindow().Sync();
             return opened;
@@ -2059,17 +2207,41 @@ void ZayAppData::ClearSiteState()
     LoadWidgetFonts("data.");
 }
 
-bool ZayAppData::SetAppUrl(const String& url)
+bool ZayAppData::SetAppUrl(const String& url, SiteLoad mode)
 {
     ZayWidgetDOM::SetValue("program.appurl_ok","0");
     ZayWidgetDOM::SetValue("program.shortcut_result","0");
     const String RequestedUrl=CompleteAppSiteAddress(url);
-    String RequestedLiteral=RequestedUrl; RequestedLiteral.Replace("\\","\\\\"); RequestedLiteral.Replace("'","\\'");
-    ZayWidgetDOM::SetComment("main_browser.url",RequestedUrl);
-    ZayWidgetDOM::SetValue("main_browser.url.text", '\''+RequestedLiteral+'\'');
+    ShowSiteAddress(RequestedUrl);
     // 이전 사이트에서 시작한 비동기 이미지 요청의 결과를 무효화한다.
     mUrlImageLifetime.reset();
-    const chars DeckJson=Asset::TrySetWebFilesUrl(RequestedUrl);
+    #if BOSS_WINDOWS
+        bool IsRetry = mode == SiteLoad::HttpRetry;
+    #endif
+    #if BOSS_WINDOWS && defined(BOSS_ASSET_WEB_CONNECT_STATUS) && BOSS_ASSET_WEB_CONNECT_STATUS
+        // 주소창 또는 프로토콜의 첫 HTTPS 인덱스 요청만 대상이다. HTTP에는 재시도가 없다.
+        const bool TryHttps = (mode == SiteLoad::Address || mode == SiteLoad::AfterPaint)
+            && RequestedUrl.Left(8).Lower() == "https://";
+        bool Refused = false;
+        chars DeckJson = TryHttps? Asset::TrySetWebFilesUrlWithStatus(RequestedUrl, Refused)
+                                 : Asset::TrySetWebFilesUrl(RequestedUrl);
+        if(!DeckJson && TryHttps && Refused)
+        {
+            const String HttpSite = String("http://") + RequestedUrl.Offset(8);
+            if(mode == SiteLoad::AfterPaint)
+            {
+                QueueSiteAddress(HttpSite);
+                return false;
+            }
+            // GLUE에서 반환값을 요구하는 주소창 호출만 동기 결과를 돌려준다.
+            IsRetry = true;
+            ShowSiteAddress(HttpSite);
+            DeckJson = Asset::TrySetWebFilesUrl(HttpSite);
+        }
+    #else
+        (void) mode;
+        const chars DeckJson = Asset::TrySetWebFilesUrl(RequestedUrl);
+    #endif
     if(!DeckJson)
     {
         ClearSiteState();
@@ -2103,8 +2275,8 @@ bool ZayAppData::SetAppUrl(const String& url)
     ZayWidgetDOM::SetValue("program.app_url", '\''+Literal+'\'');
     //bx261217: 임시 실행 창에서는 기본 사이트 주소를 저장하지 않는다.
     #if BOSS_WINDOWS
-        // 웹 링크로 처음 연 사이트는 사용자가 지정한 기본 사이트를 덮어쓰지 않는다.
-        if(!WebLink().mOpening)
+        // 실행 링크 및 일회성 HTTP 재시도는 다음 시작 시의 기본 사이트를 변경하지 않는다.
+        if(!WebLink().mOpening && !IsRetry)
     #endif
     if(Platform::Utility::GetLaunchParameter("preview") != "1")
     {

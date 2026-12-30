@@ -39,7 +39,7 @@
         <Exclude Files="$(ZayRoot)/bin_Release64/zayapp.exe" />
       </Files>
       <Component Id="ZayExecutable" Directory="ZayBinDir" Guid="*">
-        <File Id="ZayAppExe" Source="$(ZayRoot)/bin_Release64/zayapp.exe" KeyPath="yes" />
+        <File Id="ZayAppExe" Source="$(ZayExeSource)" KeyPath="yes" />
       </Component>
     </ComponentGroup>
     <?ifdef UseAppIcon?>

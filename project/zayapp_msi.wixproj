@@ -1,7 +1,7 @@
 ﻿<Project Sdk="WixToolset.Sdk/5.0.2">
   <PropertyGroup>
     <ProjectGuid>{7A65184D-5C9F-457D-B874-838E9E9DDE5A}</ProjectGuid>
-    <ZayVersion Condition="'$(ZayVersion)' == ''">2.2.2</ZayVersion>
+    <ZayVersion Condition="'$(ZayVersion)' == ''">2.2.3</ZayVersion>
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Platforms>x64</Platforms>
     <InstallerPlatform>x64</InstallerPlatform>
@@ -9,28 +9,35 @@
     <OutputName>ZayApp_$(ZayVersion)_x64</OutputName>
     <OutputPath>..\msi\$(Configuration)\</OutputPath>
     <IntermediateOutputPath>obj\zayapp_msi\$(Configuration)\</IntermediateOutputPath>
+    <!-- Set the public thumbprint in the build user's environment. No key files in this tree. -->
+    <SignOutput Condition="'$(SignOutput)' == '' And '$(ZAYAPP_SIGN_SHA1)' != ''">true</SignOutput>
+    <SignOutput Condition="'$(SignOutput)' == ''">false</SignOutput>
+    <SignOutputCabs>false</SignOutputCabs>
+    <OutputPath Condition="'$(SignOutput)' == 'true'">$(OutputPath)Signed\</OutputPath>
+    <IntermediateOutputPath Condition="'$(SignOutput)' == 'true'">$(IntermediateOutputPath)Signed\</IntermediateOutputPath>
+    <CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>false</CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>
     <SuppressPdbOutput>true</SuppressPdbOutput>
     <EnableDefaultItems>false</EnableDefaultItems>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
     <ZayRoot>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..'))</ZayRoot>
-    <DefineConstants>$(DefineConstants);ZayVersion=$(ZayVersion);ZayRoot=$(ZayRoot)</DefineConstants>
+    <_ZayOriginalExe>$([MSBuild]::NormalizePath('$(ZayRoot)', 'bin_Release64', 'zayapp.exe'))</_ZayOriginalExe>
+    <_ZayExeSource>$(_ZayOriginalExe)</_ZayExeSource>
+    <_ZayExeSource Condition="'$(SignOutput)' == 'true'">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'payload', 'zayapp.exe'))</_ZayExeSource>
+    <DefineConstants>$(DefineConstants);ZayVersion=$(ZayVersion);ZayRoot=$(ZayRoot);ZayExeSource=$(_ZayExeSource)</DefineConstants>
     <DefineConstants Condition="Exists('$(ZayRoot)\common\windows\main.ico')">$(DefineConstants);UseAppIcon=1</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="zayapp_msi.wxs" />
-    <None Include="zayapp_msi.md" />
   </ItemGroup>
-
   <!-- Re-scan after zayapp's post-build deployment, including on new/deleted files. -->
   <Target Name="CheckZayAppPayload" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(Configuration)' != 'Release' Or '$(Platform)' != 'x64' Or '$(InstallerPlatform)' != 'x64'"
-           Text="Select Release | x64 to package ZayApp." />
-    <Error Condition="!Exists('$(ZayRoot)\bin_Release64\zayapp.exe')"
-           Text="Missing $(ZayRoot)\bin_Release64\zayapp.exe. Build zayapp (Release | x64) first." />
-    <Error Condition="!Exists('$(ZayRoot)\assets\')"
-           Text="Missing payload folder $(ZayRoot)\assets." />
-    <Warning Condition="!Exists('$(ZayRoot)\bin_Release64\platforms\qwindows.dll')"
-             Text="Check the Qt deployment. platforms\qwindows.dll was not found in bin_Release64." />
+    <Error Condition="'$(SignOutput)' != 'true' And '$(SignOutput)' != 'false'" Text="SignOutput must be true or false." />
+    <Error Condition="'$(SignOutput)' != 'true' And '$(ZAYAPP_SIGN_SHA1)' != ''" Text="ZAYAPP_SIGN_SHA1 is set but signing is disabled. Check SignOutput." />
+    <Message Condition="'$(SignOutput)' != 'true'" Importance="high" Text="Unsigned local package. Set ZAYAPP_SIGN_SHA1 for a signed distribution build." />
+    <Error Condition="'$(Configuration)' != 'Release' Or '$(Platform)' != 'x64' Or '$(InstallerPlatform)' != 'x64'" Text="Select Release | x64 to package ZayApp." />
+    <Error Condition="!Exists('$(ZayRoot)\bin_Release64\zayapp.exe')" Text="Missing $(ZayRoot)\bin_Release64\zayapp.exe. Build zayapp (Release | x64) first." />
+    <Error Condition="!Exists('$(ZayRoot)\assets\')" Text="Missing payload folder $(ZayRoot)\assets." />
+    <Warning Condition="!Exists('$(ZayRoot)\bin_Release64\platforms\qwindows.dll')" Text="Check the Qt deployment. platforms\qwindows.dll was not found in bin_Release64." />
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <Touch Files="$(IntermediateOutputPath)zayapp_msi.stamp" AlwaysCreate="true" />
     <ItemGroup>
@@ -38,5 +45,46 @@
       <FileWrites Include="$(IntermediateOutputPath)zayapp_msi.stamp" />
     </ItemGroup>
     <Message Importance="high" Text="Packaging ZayApp $(ZayVersion) x64 from $(ZayRoot)\assets and $(ZayRoot)\bin_Release64" />
+  </Target>
+  <Target Name="PrepareZayAppSigning" Condition="'$(SignOutput)' == 'true'">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(ZAYAPP_SIGN_SHA1)', '\A[0-9A-Fa-f]{40}\z'))" Text="Set ZAYAPP_SIGN_SHA1 to the 40 hex digits of a code signing certificate in CurrentUser\My." />
+    <PropertyGroup>
+      <_ZayTool>$(ZAYAPP_SIGNTOOL)</_ZayTool>
+      <_ZayTool Condition="'$(_ZayTool)' == '' And '$(WindowsSdkVerBinPath)' != '' And Exists('$(WindowsSdkVerBinPath)\x64\signtool.exe')">$(WindowsSdkVerBinPath)\x64\signtool.exe</_ZayTool>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_ZayTool)' == '' And '$(MSBuildProgramFiles32)' != ''">
+      <_ZayKitTool Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\10.*\x64\signtool.exe" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ZayDetectedTool>%(_ZayKitTool.FullPath)</_ZayDetectedTool>
+      <_ZayTool Condition="'$(_ZayTool)' == ''">$(_ZayDetectedTool)</_ZayTool>
+      <_ZaySign>"$(_ZayTool)" sign /s My /sha1 "$(ZAYAPP_SIGN_SHA1)" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /v</_ZaySign>
+      <_ZayVerify>"$(_ZayTool)" verify /pa /all /tw /v</_ZayVerify>
+    </PropertyGroup>
+    <Error Condition="'$(_ZayTool)' == '' Or !Exists('$(_ZayTool)')" Text="Install Windows SDK Signing Tools for Desktop Apps or set ZAYAPP_SIGNTOOL to the full path of signtool.exe." />
+  </Target>
+  <!-- Stage only ZayApp's executable. Keep the C++ output and third-party binaries untouched. -->
+  <Target Name="SignZayAppExecutable" AfterTargets="CheckZayAppPayload" Condition="'$(SignOutput)' == 'true' And '$(DesignTimeBuild)' != 'true'" DependsOnTargets="PrepareZayAppSigning">
+    <MakeDir Directories="$(IntermediateOutputPath)payload" />
+    <Copy SourceFiles="$(_ZayOriginalExe)" DestinationFiles="$(_ZayExeSource)" SkipUnchangedFiles="false" />
+    <ItemGroup>
+      <FileWrites Include="$(_ZayExeSource)" />
+    </ItemGroup>
+    <Exec Command="$(_ZaySign) &quot;$(_ZayExeSource)&quot;" />
+    <Exec Command="$(_ZayVerify) &quot;$(_ZayExeSource)&quot;" />
+    <!-- Require a fresh signing pass even on a rebuild with the same version. -->
+    <Delete Files="$(SignedFilePath)" />
+  </Target>
+  <!-- WiX calls this hook before copying the MSI with its embedded cabinet to OutputPath. -->
+  <Target Name="SignMsi" DependsOnTargets="PrepareZayAppSigning" Condition="'$(SignOutput)' == 'true'">
+    <Error Condition="'@(SignMsi)' == ''" Text="WiX did not supply a package to sign." />
+    <Exec Command="$(_ZaySign) &quot;%(SignMsi.FullPath)&quot;" />
+    <Exec Command="$(_ZayVerify) &quot;%(SignMsi.FullPath)&quot;" />
+    <PropertyGroup>
+      <_ZayVerifiedPackage>true</_ZayVerifiedPackage>
+    </PropertyGroup>
+  </Target>
+  <Target Name="RequireZayAppSignature" BeforeTargets="CopyFilesToOutputDirectory" Condition="'$(SignOutput)' == 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(_ZayVerifiedPackage)' != 'true'" Text="Package signature was not verified. No signed output will be copied." />
   </Target>
 </Project>

@@ -119,10 +119,16 @@ private:
     ZayGlue::Host mGlueHost;
     bool mGluePrepared {false};
     id_animate GetAPng(chars assetname);
+    enum class SiteLoad { Normal, Address, AfterPaint, HttpRetry };
+    #if BOSS_WINDOWS
+        void QueueSiteAddress(const String& address);
+    #endif
+    void FinishAppDeck(bool opened, const String& id);
     /// @brief 웹사이트의 Deck/Index를 확인하고 앱 리소스와 저장된 URL을 전환
     /// @param url : zayapp_deck.json과 zayapp_index.json을 제공하는 기준 URL
-    /// @return 전환 성공여부(실패하면 현재 사이트를 유지)
-    bool SetAppUrl(const String& url);
+    /// @param mode 일반 로딩, 동기 주소창 요청, 화면 갱신 후 실행 중인 요청을 구분
+    /// @return 이번 시도에서 앱 목록을 열었으면 true
+    bool SetAppUrl(const String& url, SiteLoad mode = SiteLoad::Normal);
     /// @brief OnCreate에서 저장된 URL 또는 기본 URL의 Deck을 로딩하고 실행 상태 초기화
     void InitAppDeck();
     /// @brief 메인위젯을 유지하며 이전 사이트의 앱, DOM, 미디어 및 테이블을 해제
@@ -149,6 +155,12 @@ public:
     ZayWidget mMainWidget;
     Map<ZayWidget> mSubWidgets; // [widgetname]
     uint64 mUpdateMsec {0};
+    #if BOSS_WINDOWS
+        void ProcessSiteAddress(uint64 now);
+        String mNextSite;
+        uint64 mSiteDeadline {0};
+        bool mSitePainted {false};
+    #endif
     bool mNcLeftBorder {false};
     bool mNcTopBorder {false};
     bool mNcRightBorder {false};

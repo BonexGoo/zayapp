@@ -74,6 +74,16 @@ bool GlueAppNavigation::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
                 if(params.CanReturn()) params.Return("0");
                 return;
             }
+            // 메인 주소창에서 입력한 URL과 위젯이 지정한 URL을 구분한다.
+            if(!defer && params.ParamCount() == 0)
+            {
+                if(auto submit = host.Find<bool(const String&, bool)>("app.submit_address"))
+                {
+                    const bool ok = (*submit)(Url, params.CanReturn());
+                    if(params.CanReturn()) params.Return(ok? "1" : "0");
+                    return;
+                }
+            }
             // For subwidgets the return value indicates enqueue success.
             // SetAppUrl publishes the actual result in program.appurl_ok.
             const bool ok=defer?
