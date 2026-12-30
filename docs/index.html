@@ -316,8 +316,8 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
         const platform = navigator.userAgentData?.platform || navigator.platform;
         if (window !== window.top || !/^Win/i.test(platform) ||
-            !/^https?:$/.test(location.protocol) || !/^(www\.)?zayapphome\.com$/.test(location.hostname) ||
-            location.port || document.getElementById('zayapp-link-style')) return;
+            !/^https?:$/.test(location.protocol) ||
+            document.getElementById('zayapp-link-style')) return;
 
         window.__bossWebPaused = false;
         const style = document.createElement('style');

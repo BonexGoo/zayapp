@@ -60,9 +60,11 @@ namespace
         output.clear();
         if(input.size() > 2048 || input.empty()) return false;
         for(unsigned char c : input)
-            if(c <= 32 || c == 127 || c == '\\' || c == '#' || c == '@') return false;
+            if(c <= 32 || c == 127 || c == '\\') return false;
         if(input.compare(0, 8, "https://") == 0) input.replace(0, 8, "wss://");
         else if(input.compare(0, 7, "http://") == 0) input.replace(0, 7, "ws://");
+        const auto fragment = input.find('#');
+        if(fragment != std::string::npos) input.erase(fragment);
         const size_t head = input.compare(0, 6, "wss://") == 0 ? 6 :
             (input.compare(0, 5, "ws://") == 0 ? 5 : 0);
         if(!head) return false;
@@ -75,13 +77,19 @@ namespace
         if(split != std::string::npos && input[split] == '/')
             path = input.substr(split, query == std::string::npos ? query : query - split);
         if(path.empty() || path == "/") path = "/socket.io/";
-        // Only allow an explicit EIO3 websocket query, or no query. Never reuse a session ID.
+        output = origin + path + "?EIO=3&transport=websocket";
         if(query != std::string::npos)
         {
-            const auto q = input.substr(query + 1);
-            if(q != "EIO=3&transport=websocket" && q != "transport=websocket&EIO=3") return false;
+            for(size_t start = query + 1; start < input.size(); )
+            {
+                const auto end = input.find('&', start);
+                const auto field = input.substr(start, end - start);
+                if(!field.empty() && field.compare(0, 4, "EIO=") && field.compare(0, 10, "transport="))
+                    output += "&" + field;
+                if(end == std::string::npos) break;
+                start = end + 1;
+            }
         }
-        output = origin + path + "?EIO=3&transport=websocket";
         return true;
     }
 
@@ -780,7 +788,7 @@ bool GlueNodeClient::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindin
             Text(params.Param(2).ToText()), Text(params.Param(3).ToText()),
             Text(params.Param(4).ToText()), Text(params.Param(5).ToText()));
         params.Return(accepted ? "1" : "0");
-    }, "[DomNameD][HttpsUrl][Form][Ticket][ResponseFields][Callback]",
+    }, "[DomNameD][Url][Form][Ticket][ResponseFields][Callback]",
         "Read the CT revision header. Only a newer snapshot can supersede a push.");
 
     NewZayson.AddGlue("nodeclientstop", ZAY_DECLARE_GLUE(params, binding)

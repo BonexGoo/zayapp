@@ -45,11 +45,12 @@ inline Text encoded(View value,bool path=false) {
     return out;
 }
 // The GitHub profile already validates its service URL. Accept only the
-// public HTTPS origin and path here. Never add a repository or upload path.
+// public HTTP/HTTPS origin and path here. Never add a repository or upload path.
 inline Text siteUrl(View base,const Text& id) {
-    if(base.substr(0,8)!="https://" || base.size()>2048 || base.find("//",8)!=base.npos) return {};
-    const auto slash=base.find('/',8);
-    const auto authority=base.substr(8,slash-8);
+    const auto head=base.substr(0,8)=="https://"?8u:base.substr(0,7)=="http://"?7u:0u;
+    if(!head || base.size()>2048 || base.find("//",head)!=base.npos) return {};
+    const auto slash=base.find('/',head);
+    const auto authority=base.substr(head,slash-head);
     const auto colon=authority.find(':');
     const auto host=authority.substr(0,colon);
     if(host.empty() || host.size()>253 || !alnum(host.front()) || !alnum(host.back())
@@ -66,7 +67,7 @@ inline Text siteUrl(View base,const Text& id) {
     if(path.back()!='/') path+='/';
     for(unsigned char c:path) if(c<128 && !alnum(c) && c!='-' && c!='_' && c!='.' && c!='/') return {};
     if(path.find("./")!=path.npos) return {};
-    return "https://"+Text(authority)+encoded(path,true)+id+"/";
+    return Text(base.substr(0,head))+Text(authority)+encoded(path,true)+id+"/";
 }
 
 inline Text field(const Context& node,size_t limit) {

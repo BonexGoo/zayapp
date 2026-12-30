@@ -26,35 +26,6 @@ String cleanUrl(String url) {
     if(url.Right(1)=="/") url=url.Left(url.Length()-1);
     return url;
 }
-bool local(const String& url) {
-    if(url.Length()>1024) return false;
-    // Only display unambiguous loopback site names in the native dialog.
-    for(int i=0;i<url.Length();++i) {
-        const auto c=url[i];
-        if((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') ||
-            c=='.' || c=='-' || c=='_' || c=='/' || c==':' || c=='~')continue;
-        return false;
-    }
-    String addr=cleanUrl(url);
-    if(addr.Left(7)=="http://") addr=addr.Offset(7);
-    else if(addr.Left(8)=="https://") addr=addr.Offset(8);
-    else return false;
-    const auto end=addr.Find(0,"/");
-    const String server=end<0?addr:addr.Left(end);
-    const auto colon=server.Find(0,":");
-    const String name=colon<0?server:server.Left(colon);
-    if(name!="localhost" && name!="127.0.0.1") return false;
-    if(colon>=0) {
-        int port=0;
-        for(int i=colon+1;i<server.Length();++i) {
-            if(server[i]<'0'||server[i]>'9')return false;
-            port=port*10+server[i]-'0';
-            if(port>65535)return false;
-        }
-        if(!port)return false;
-    }
-    return addr.Find(0,"..")<0 && addr.Find(0,"//")<0 && addr.Find(0,"/./")<0 && addr.Right(2)!="/.";
-}
 bool key(const String& field) {
     if(!field.Length() || field.Left(1)=="." || field.Right(1)=="." || field.Find(0,"..")>=0) return false;
     for(int i=0;i<field.Length();++i) {
@@ -69,8 +40,6 @@ String arg(const P& p,int i) {return i<p.ParamCount()?p.Param(i).ToText():String
 void ok(const P& p,bool success) {if(p.CanReturn())p.Return(success?"1":"0");}
 void answer(const P& p,const String& value) {if(p.CanReturn())p.Return(T::literal(value));}
 String readText(const String& path) {
-    uint64 size=0;
-    if(!F::file(path)||Platform::File::GetAttributes(WString::FromChars(path),&size)<0||size>8*1024*1024) return {};
     return F::read(path);
 }
 
@@ -99,36 +68,24 @@ struct Binding {
     }
     String storageKey(const String& site) const { return "v1\n"+name+"\n"+site+"\n"; }
     void init() {
-        //bx261219  GenZay is a desktop tool. Decide once from the native
-        // widget identity and the actual asset URL, never from a DOM field.
-        if(Platform::Utility::GetLaunchParameter("preview").Length() ||
-            !AppSite::detail::validId(name))return;
-        const bool desktop=name=="genzay";
-        const bool published=desktop && origin=="https://zaystart.com/genzay";
-        const bool loopback=local(origin);
-        eligible=published || loopback;
+        if(!AppSite::detail::validId(name))return;
+        eligible=true;
         if(!current())return;
-        if(desktop && (published || origin.Right(7)=="/genzay")) {
-            // The old HTTP shortcut now downloads via HTTPS. Preserve its
-            // separate saved destination, without trusting HTTP assets.
-            String profile=origin;
-            if(published) {
-                const auto launch=cleanUrl(Platform::Utility::GetLaunchParameter("url").Trim());
-                if(launch=="http://zaystart.com/genzay")profile=launch;
-            }
-            deployment.init(storagePath(profile),storageKey(profile));
-            granted=true;
-            return;
-        }
-        // Other widgets keep their existing opt-in semantics.
         const auto file=storagePath(origin);
-        deployment.init(file,storageKey(origin));
-        granted=file.Length() && readText(file)==storageKey(origin);
+        // Keep deployment settings for shortcuts upgraded from HTTP to HTTPS.
+        String profile=origin;
+        if(origin.Left(8)=="https://") {
+            const auto launch=cleanUrl(Platform::Utility::GetLaunchParameter("url").Trim());
+            if(launch.Left(7)=="http://" && launch.Middle(7,launch.Length()-7)==origin.Middle(8,origin.Length()-8) &&
+               F::file(storagePath(launch)+".deploy.json"))profile=launch;
+        }
+        deployment.init(storagePath(profile),storageKey(profile));
+        granted=!origin.Length() || (file.Length() && readText(file)==storageKey(origin));
     }
     int status() const { return !current()?0:granted?2:1; }
     int change(const String& lang,bool enable) {
-        // Even cached GenZay widgets calling local_access() cannot prompt.
-        if(name=="genzay" || !current() || asking || granted==enable)return status();
+        if(!current() || asking || granted==enable)return status();
+        if(!origin.Length() && enable){granted=true;return status();}
         const auto file=storagePath(origin);
         if(!file.Length())return 3;
         if(enable) {
@@ -288,13 +245,15 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     auto b=std::make_shared<Binding>();
     b->name=ctx.viewname; b->host=ctx.host; b->origin=cleanUrl(Asset::GetWebFilesUrl());
     b->init();
-    auto bind=[&](chars name,int minCount,chars help,auto fn) {
-        zay.AddGlue(name,ZAY_DECLARE_GLUE(p,b,minCount,fn) {
+    auto add=[&](chars name,int minCount,chars help,auto fn,bool needsFiles) {
+        zay.AddGlue(name,ZAY_DECLARE_GLUE(p,b,minCount,fn,needsFiles) {
             auto hold=b;
-            if(p.ParamCount()<minCount||!hold->allowed()) {ok(p,false);return;}
+            if(p.ParamCount()<minCount || !(needsFiles?hold->allowed():hold->host.IsAlive())) {ok(p,false);return;}
             fn(*hold,p);
         },help,"Local operations for trusted widgets");
     };
+    auto bind=[&](chars name,int count,chars help,auto fn){add(name,count,help,fn,true);};
+    auto bindText=[&](chars name,int count,chars help,auto fn){add(name,count,help,fn,false);};
     zay.AddGlue("local_enabled",ZAY_DECLARE_GLUE(p,b){ok(p,b->allowed());},"","Check local capability grant");
     zay.AddGlue("local_access_state",ZAY_DECLARE_GLUE(p,b){
         if(p.CanReturn())p.Return(String::FromInteger(b->status()));
@@ -343,8 +302,10 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         ok(p,saved);
     });
     bind("local_read",2,"[Path][Comment]",[](Binding& w,const P& p){
-        auto path=w.path(arg(p,0));const auto str=readText(path);
-        ok(p,w.put(arg(p,1),str)&&F::file(path));
+        const auto path=w.path(arg(p,0));
+        bool success=false;
+        const auto str=F::readChecked(path,success);
+        ok(p,success && w.put(arg(p,1),str));
     });
     bind("local_write",2,"[Path][Comment]",[](Binding& w,const P& p){
         ok(p,w.dom(arg(p,1)).Length()&&F::write(w.path(arg(p,0)),w.memo(arg(p,1))));
@@ -358,7 +319,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         if(saved){w.syncName=name;w.syncText=raw;}
         ok(p,saved);
     });
-    bind("text_edit",2,"[Comment][Value]",[](Binding& w,const P& p){
+    bindText("text_edit",2,"[Comment][Value]",[](Binding& w,const P& p){
         const auto dest=w.dom(arg(p,0));if(!dest.Length())return;
         DOM::SetComment(dest,arg(p,1));
         text(dest+".text",arg(p,1));
@@ -367,7 +328,6 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         w.syncName.Empty(); ok(p,F::write(w.path(arg(p,0)),arg(p,1)));
     });
     bind("local_import",2,"[OutputDom][RelativeStem]",[](Binding& w,const P& p){
-        if(w.name=="genzay")return; // Old widgets must not invoke system dialogs.
         String absolute,shortName;
         auto out=w.dom(arg(p,0)); if(!out.Length())return;
         DOM::RemoveVariables(out+".");
@@ -390,11 +350,11 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         number(out+".image",ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".webp");
         number(out+".ok",1);
     });
-    //bx261219  GenZay renders the picker. Input fields pass comment keys,
+    //bx261219  The widget renders the picker. Input fields pass comment keys,
     // and the selected source for site_import stays within this Binding.
     bind("site_picker",3,"[OutputDom][Action][InitialFolder|EditComment|Row]",[](Binding& w,const P& p){
         const auto out=w.dom(arg(p,0)), cmd=arg(p,1);
-        if(w.name!="genzay" || !out.Length()){answer(p,"invalid");return;}
+        if(!out.Length()){answer(p,"invalid");return;}
         if(cmd=="changed") {
             const auto input=w.memo(arg(p,2));
             ok(p,input!=w.picker.path());
@@ -419,7 +379,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     });
     bind("site_import",2,"[OutputDom][ReferenceStem]",[](Binding& w,const P& p){
         const auto out=w.dom(arg(p,0)), stem=arg(p,1);
-        if(w.name!="genzay" || !out.Length())return;
+        if(!out.Length())return;
         DOM::RemoveVariables(out+".");
         const int slash=stem.Find(0,"/");
         const String marker="/.genzay/references/";
@@ -435,11 +395,11 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     // Preserve literal paths and filenames. Generic setvalue and direct
     // variable-to-variable assignment reparse strings as Solver formulas.
     bind("site_path",0,"",[](Binding& w,const P& p){
-        answer(p,w.name=="genzay"?w.root:String());
+        answer(p,w.root);
     });
-    bind("site_text",1,"[Dom]#[LiteralValue]",[](Binding& w,const P& p){
+    bindText("site_text",1,"[Dom]#[LiteralValue]",[](Binding& w,const P& p){
         const auto field=w.dom(arg(p,0));
-        if(w.name!="genzay" || !field.Length()){answer(p,"");return;}
+        if(!field.Length()){answer(p,"");return;}
         if(p.ParamCount()==1)answer(p,DOM::ExistVariable(field)?DOM::GetValue(field).ToText():String());
         else text(field,arg(p,1));
     });
@@ -459,7 +419,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         for(int i=3;i+1<p.ParamCount();i+=2) if(arg(p,i).Length())value.Replace(arg(p,i),arg(p,i+1));
         ok(p,w.put(arg(p,0),value)&&value.Length());
     });
-    bind("text_join",2,"[Comment][CommentOrText...]",[](Binding& w,const P& p){
+    bindText("text_join",2,"[Comment][CommentOrText...]",[](Binding& w,const P& p){
         String res;
         for(int i=1;i<p.ParamCount();++i){
             const auto v=arg(p,i);
@@ -469,17 +429,17 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         }
         ok(p,w.put(arg(p,0),res));
     });
-    bind("text_section",4,"[Comment][FromComment][Start][End]",[](Binding& w,const P& p){
+    bindText("text_section",4,"[Comment][FromComment][Start][End]",[](Binding& w,const P& p){
         auto bytesText=T::between(w.memo(arg(p,1)),arg(p,2),arg(p,3));
         ok(p,w.put(arg(p,0),bytesText)&&bytesText.Length());
     });
-    bind("text_field",3,"[OutputDom][FromComment][Key]",[](Binding& w,const P& p){
+    bindText("text_field",3,"[OutputDom][FromComment][Key]",[](Binding& w,const P& p){
         auto dest=w.dom(arg(p,0));Context fields;
         if(!dest.Length()||!T::load(fields,w.memo(arg(p,1)))){ok(p,false);return;}
         auto value=T::decoded(fields(arg(p,2)).GetText());
         text(dest,value);DOM::SetComment(dest+".raw",value);ok(p,value.Length()>0);
     });
-    bind("text_tags",4,"[OutputDom][Comment][Left][Right]",[](Binding& w,const P& p){
+    bindText("text_tags",4,"[OutputDom][Comment][Left][Right]",[](Binding& w,const P& p){
         auto out=w.dom(arg(p,0));
         if(!out.Length()||!arg(p,2).Length()||!arg(p,3).Length())return;
         DOM::RemoveVariables(out+".");int count=0;
@@ -487,7 +447,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
             number(out+"."+String::FromInteger(count++),id);
         number(out+".count",count);
     });
-    bind("text_lines",5,"[OutputDom][Start][Comment][Width][Type]",[](Binding& w,const P& p){
+    bindText("text_lines",5,"[OutputDom][Start][Comment][Width][Type]",[](Binding& w,const P& p){
         auto out=w.dom(arg(p,0));if(!out.Length())return;
         int n=(int)p.Param(1).ToInteger();
         for(const auto& line:T::lines(w.memo(arg(p,2)),(int)p.Param(3).ToInteger())){
@@ -496,24 +456,22 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         }
         if(p.CanReturn())p.Return(String::FromInteger(n));
     });
-    bind("text_value",2,"[OutputDom][Comment]",[](Binding& w,const P& p){
+    bindText("text_value",2,"[OutputDom][Comment]",[](Binding& w,const P& p){
         const auto out=w.dom(arg(p,0)); if(out.Length())text(out,w.memo(arg(p,1)));
     });
-    bind("site_valid_id",1,"[Id]#[create]",[](Binding& w,const P& p){
+    bindText("site_valid_id",1,"[Id]#[create]",[](Binding& w,const P& p){
         const auto id=arg(p,0);
-        ok(p,w.name=="genzay" && arg(p,1)=="create"?SiteBrain::detail::project(id):AppSite::detail::validId(id));
+        ok(p,AppSite::detail::validId(id));
     });
-    bind("text_present",1,"[Comment]",[](Binding& w,const P& p){
+    bindText("text_present",1,"[Comment]",[](Binding& w,const P& p){
         ok(p,w.memo(arg(p,0)).Trim().Length()!=0);
     });
     bind("site_new",2,"[Path][Id]#[AssetPrefix][IconId]",[](Binding& w,const P& p){
         const auto id=arg(p,1);
-        if(w.name=="genzay" && !SiteBrain::detail::project(id)){ok(p,false);return;}
         ok(p,AppSite::init(w.path(arg(p,0)),id,arg(p,2),arg(p,3)));
     });
     bind("site_commit",4,"[Path][Id][WidgetComment][DomComment]#[OldWidget][OldDom][Meta][Revision][Language]",[](Binding& w,const P& p){
-        String rev;
-        if(w.name=="genzay")rev=p.ParamCount()==4?String("0"):arg(p,7);
+        const String rev=p.ParamCount()==4?String("0"):arg(p,7);
         const auto meta=rev=="0"?String("{\"lang\":")+T::quoted(arg(p,8))+"}":w.memo(arg(p,6));
         ok(p,commit(w.path(arg(p,0)),arg(p,1),w.memo(arg(p,2)),w.memo(arg(p,3)),w.memo(arg(p,4)),w.memo(arg(p,5)),
             rev,meta,w.deployment.field("url")));
@@ -535,7 +493,6 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     bind("site_configure",2,"[Deprecated][Language]",[](Binding&,const P& p){answer(p,"version");});
     //bx261219 Extend an existing binding so older hosts can still load the widget.
     bind("site_inputs",0,"#[Operation][Id][Output|Revision][Request|Meta]",[](Binding& w,const P& p){
-        if(w.name!="genzay"){ok(p,false);return;}
         const auto op=arg(p,0),id=arg(p,1);
         if(!op.Length())ok(p,true);
         else if(op=="brain")answer(p,SiteBrain::enabled(w.root)?"local-v1":"off");
@@ -554,18 +511,18 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         } else ok(p,false);
     });
     bind("site_profile",2,"[Mode][Field]",[](Binding& w,const P& p){
-        if(w.name=="genzay")answer(p,w.deployment.profile(arg(p,0),arg(p,1)));
+        answer(p,w.deployment.profile(arg(p,0),arg(p,1)));
     });
     bind("site_folder",1,"[Parent]",[](Binding& w,const P& p){
         const auto parent=arg(p,0);
-        if(w.name!="genzay" || !w.picker.canSelect() || w.picker.path()!=parent) {answer(p,"invalid");return;}
+        if(!w.picker.canSelect() || w.picker.path()!=parent) {answer(p,"invalid");return;}
         answer(p,w.deployment.configureLocal(parent));
     });
     //bx261219 GitHub uses the same masked editor and poll loop as remote deployment.
     bind("site_form",2,"[open|save|cancel|clear|test][ftp|sftp|github]",[](Binding& w,const P& p){
         const auto op=arg(p,0), mode=arg(p,1);
         const bool github=mode=="github";
-        if(w.name!="genzay" || (mode!="ftp" && mode!="sftp" && !github)){answer(p,"invalid");return;}
+        if(mode!="ftp" && mode!="sftp" && !github){answer(p,"invalid");return;}
         const String prefix=w.name+".transfer.";
         auto reset=[&](){
             w.secret.clear();
@@ -616,7 +573,7 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
     // edit_box has a clipboard-copy path and stores its text in the document.
     zay.AddComponent(ZayExtend::ComponentType::ContentWithParameter,"site_password",
         ZAY_DECLARE_COMPONENT(panel,p,b) {
-            if(p.ParamCount()==1 && b->name=="genzay" && b->allowed() && b->formMode.Length()) {
+            if(p.ParamCount()==1 && b->allowed() && b->formMode.Length()) {
                 const String ui=b->name+".gz_secret";
                 const bool focus=(panel.state(ui)&PS_Captured)!=0;
                 ZAY_INNER_UI_SCISSOR(panel,0,ui,ZAY_GESTURE_VNTXY(v,n,t,x,y,b) {
@@ -679,14 +636,14 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
                 w.agent.call("cancel-status",out);
                 return;
             }
-            if(inlineInstall) {
-                // Only the GenZay account page has this explicit, in-widget confirmation.
-                if(w.name!="genzay" || out!="genzay.agent" || arg(p,1)!="confirmed" ||
+            if(String(action)=="install" && !w.origin.Length()) {
+                if(DOM::GetValue(out+".busy").ToInteger()!=0)return;
+            } else if(inlineInstall) {
+                if(out!=w.name+".agent" || arg(p,1)!="confirmed" ||
                     DOM::GetValue(out+".busy").ToInteger()!=0)return;
                 auto state=DOM::GetValue(out+".state").ToText();
                 if(state!="missing" && state!="installerror")return;
             } else if(String(action)=="install") {
-                if(w.name=="genzay")return;
                 if(arg(p,1).Length()==0 || DOM::GetValue(out+".busy").ToInteger()!=0)return;
                 const String lang=arg(p,1);
                 const String prompt=lang=="ko"?u8"npm으로 OpenAI Codex CLI를 현재 사용자용 폴더에 설치하고 실행할까요?":

@@ -18,18 +18,16 @@ namespace ZayNodeSnapshot
     inline bool PostRevision(const std::string& url, const std::string& form,
         const std::string& proof, ZayRevisionCallback done)
     {
-        if(url.compare(0, 8, "https://") != 0 || url.find_first_of("?#@\\\r\n\t ") != std::string::npos)
+        if((url.compare(0, 8, "https://") != 0 && url.compare(0, 7, "http://") != 0) ||
+            url.find_first_of("\\\r\n\t ") != std::string::npos)
             return false;
 #if defined(ZAY_TEST_REVISION)
         QaPostRevision(url.c_str(), form.c_str(), proof.c_str(), std::move(done));
         return true;
 #elif defined(BOSS_PLATFORM_QT6) && !BOSS_WASM
         const QUrl target = QUrl::fromEncoded(QByteArray(url.c_str()), QUrl::StrictMode);
-        if(!target.isValid() || target.host().isEmpty() || !target.userInfo().isEmpty()) return false;
+        if(!target.isValid() || target.host().isEmpty()) return false;
         QNetworkRequest req(target);
-        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-        req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
         req.setRawHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         req.setRawHeader("Message-Type", "application/json");
         req.setRawHeader("Cache-Control", "no-cache");

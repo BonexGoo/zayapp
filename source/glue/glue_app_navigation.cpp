@@ -1,40 +1,84 @@
 ﻿#include <boss.hpp>
 #include "glue_app_navigation.hpp"
+#include <platform/boss_platform.hpp>
+#include <memory>
+#include <functional>
 #include <service/boss_zaywidget.hpp>
 
 ZAY_DECLARE_GLUE_CLASS("app_navigation", GlueAppNavigation)
 
+namespace
+{
+    // SetAppUrl destroys the old deck. Leave the calling subwidget before switching.
+    struct DeckChange
+    {
+        sint32 id = -1;
+        std::weak_ptr<int> owner;
+        std::function<void()> apply;
+
+        static void Run(payload data)
+        {
+            std::unique_ptr<DeckChange> job(static_cast<DeckChange*>(data));
+            Platform::SubProcedure(job->id);
+            if(!job->owner.expired()) job->apply();
+        }
+        static bool Queue(const std::shared_ptr<int>& owner, std::function<void()> apply)
+        {
+            auto job = std::unique_ptr<DeckChange>(new DeckChange);
+            job->owner = owner;
+            job->apply = std::move(apply);
+            job->id = Platform::AddProcedure(PE_FRAME, Run, job.get());
+            if(job->id == -1) return false;
+            job.release();
+            return true;
+        }
+    };
+}
+
 bool GlueAppNavigation::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
 {
-    const auto CanChangeSite = bindings.host.Find<bool(const String&)>("app.can_change_site");
     const auto AddressInput = bindings.host.Find<String()>("app.address");
     const auto InitDeck = bindings.host.Find<void()>("app.init_deck");
     const auto SetAppUrl = bindings.host.Find<bool(const String&)>("app.set_url");
     const auto CreateShortcut = bindings.host.Find<sint32(const String&, const String&)>("app.create_shortcut");
     const auto OpenStandalone = bindings.host.Find<bool(const String&, const String&, const String&)>("app.open_standalone");
     auto* view = bindings.view;
-    if(!CanChangeSite || !AddressInput || !InitDeck || !SetAppUrl ||
+    if(!AddressInput || !InitDeck || !SetAppUrl ||
         !CreateShortcut || !OpenStandalone || !view)
     {
         BOSS_TRACE("[app_navigation] Missing required typed host operations/view");
         return false;
     }
 
-    if((*CanChangeSite)(bindings.viewname))
     {
-        NewZayson.AddGlue("initappdeck", ZAY_DECLARE_GLUE(params, InitDeck)
-        {if(params.ParamCount()==0) (*InitDeck)();}, nullptr, "OnCreate에서 웹사이트 Deck 로딩 및 실행 상태 초기화");
-        NewZayson.AddGlue("setappurl", ZAY_DECLARE_GLUE(params, AddressInput, SetAppUrl)
+        const bool defer = bindings.viewname != "main";
+        const auto lifetime = std::make_shared<int>(0);
+        const auto host = bindings.host;
+        NewZayson.AddGlue("initappdeck", ZAY_DECLARE_GLUE(params, InitDeck, defer, lifetime, host)
+        {
+            if(params.ParamCount()!=0) return;
+            if(!defer) (*InitDeck)();
+            else DeckChange::Queue(lifetime, [host, InitDeck](){ if(host.IsAlive()) (*InitDeck)(); });
+        }, nullptr, "OnCreate에서 웹사이트 Deck 로딩 및 실행 상태 초기화");
+        NewZayson.AddGlue("setappurl", ZAY_DECLARE_GLUE(params, AddressInput, SetAppUrl, defer, lifetime, host)
         {
             const String Url=(params.ParamCount()==0)? (*AddressInput)().Trim() :
                 (params.ParamCount()==1)? params.Param(0).ToText() : String();
-            if(params.ParamCount()==0 && !Url.Length())
+            if(defer || params.ParamCount()>1 || (params.ParamCount()==0 && !Url.Length()))
             {
                 ZayWidgetDOM::SetValue("program.appurl_ok","0");
+                ZayWidgetDOM::SetValue("program.appurl_error","''");
+            }
+            if(params.ParamCount()>1 || (params.ParamCount()==0 && !Url.Length()))
+            {
                 if(params.CanReturn()) params.Return("0");
                 return;
             }
-            const bool ok=params.ParamCount()<=1 && (*SetAppUrl)(Url);
+            // For subwidgets the return value indicates enqueue success.
+            // SetAppUrl publishes the actual result in program.appurl_ok.
+            const bool ok=defer?
+                DeckChange::Queue(lifetime, [host, SetAppUrl, Url](){ if(host.IsAlive()) (*SetAppUrl)(Url); }) :
+                (*SetAppUrl)(Url);
             if(params.CanReturn()) params.Return(ok?"1":"0");
         }, "#[Url:'https://bonexgoo.github.io/zayapp/']", "웹사이트 Deck/Index 전환(인수 생략시 주소창 원문 사용)");
     }

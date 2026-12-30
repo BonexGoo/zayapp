@@ -126,7 +126,8 @@ inline std::vector<String> list(const String& absolute) {
     return names;
 }
 
-inline String read(const String& absolute) {
+inline String readChecked(const String& absolute, bool& success) {
+    success=false;
     const auto path = detail::absolute(absolute);
     uint64 n = 0;
     if (!file(path) || File::GetAttributes(WString::FromChars(path), &n) < 0 || n > 0x7ffffffe) return {};
@@ -136,7 +137,13 @@ inline String read(const String& absolute) {
     const bool ok = !n || File::Read(input, data.data(), (sint32)n) == (sint32)n;
     File::Close(input);
     // String::FromFile strips UTF-8 BOMs. Preserve the original bytes here.
+    success=ok;
     return ok && n ? String((chars)data.data(), (sint32)n) : String();
+}
+
+inline String read(const String& absolute) {
+    bool success;
+    return readChecked(absolute,success);
 }
 
 namespace detail {

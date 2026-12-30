@@ -146,8 +146,6 @@ namespace
             if(page.compare(0, 8, "https://") && page.compare(0, 7, "http://")) return false;
             const auto host = page.find("//") + 2, path = page.find('/', host);
             if(path == std::string::npos) return false;
-            const auto name = page.substr(host, path - host);
-            if(name != "zayapphome.com" && name != "www.zayapphome.com") return false;
 
             // URLSearchParams.get과 동일하게 첫 값만 쓴다. # 이후와 중첩 URL은 다시 해석하지 않는다.
             const auto address = page.substr(0, page.find('#'));
@@ -1431,9 +1429,6 @@ void ZayAppData::PrepareGlueHost()
                 project->mHotKeys.Reset();
         });
 
-    mGlueHost.Bind<bool(const String&)>("app.can_change_site",
-        [](const String& viewname)->bool { return viewname == "main"; });
-
     mGlueHost.Bind<String()>("app.address",
         []()->String { return ZayWidgetDOM::GetComment("main_browser.url"); });
 
@@ -1674,47 +1669,6 @@ void ZayAppData::PrepareGlueHost()
     mGluePrepared = true;
 }
 
-//bx261221 ZayApp chooses which widgets receive OS input bindings. Browsing
-// unrelated remote sites must not give scripts access to other applications.
-static bool HasWindowAutomation(const String& viewname)
-{
-    #if BOSS_WINDOWS
-        // 외부 웹 링크로 실행한 앱에는 로컬 자동화 권한을 부여하지 않는다.
-        if(WebLink().mPage.Length()) return false;
-    #endif
-    const chars origin = Asset::GetWebFilesUrl();
-    if(!origin || !*origin) return true;
-    std::string url(origin);
-    const bool https = url.compare(0, 8, "https://") == 0;
-    if(!https && url.compare(0, 7, "http://") != 0) return false;
-    const size_t begin = https ? 8 : 7;
-    const auto host = url.substr(begin, url.find_first_of("/?#", begin) - begin);
-    const auto port = host.find(':');
-    const auto name = host.substr(0, port);
-    if(name == "localhost" || name == "127.0.0.1")
-        return port == std::string::npos || (port + 1 < host.size()
-            && host.find_first_not_of("0123456789", port + 1) == std::string::npos);
-
-    #if BOSS_ANDROID
-    // Android hosts the selected deck in QtActivity without desktop shortcut arguments.
-    // Bind only the active app from the HTTPS deck opened in the ZayApp address bar.
-    const sint32 index = FindAppIndex(viewname);
-    return https && index >= 0 && viewname != "main"
-        && ZayWidgetDOM::GetComment("main_browser.url") == origin
-        && ZayWidgetDOM::GetValue("deck.focus").ToInteger() == index
-        && Platform::Utility::GetLaunchParameter("preview") != "1";
-    #else
-    // A remote standalone app is scoped to its own HTTPS shortcut and view.
-    if(!https || !viewname.Length() || Platform::Utility::GetLaunchParameter("app") != viewname)
-        return false;
-    const String launch = CompleteAppSiteAddress(Platform::Utility::GetLaunchParameter("url"));
-    std::string site((chars) launch);
-    if(!site.empty() && site.back() == '/') site.pop_back();
-    if(url.back() == '/') url.pop_back();
-    return url == site;
-    #endif
-}
-
 static const Image* WidgetImage(chars name, bool main)
 {
     const bool SiteIcon = !String::Compare(name, strpair("icon."));
@@ -1739,6 +1693,7 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
     // Only the names are static. Each widget (including reinitialized widgets)
     // receives its own view, widget, name, and shared host bindings.
     static const chars GlueClasses[] = {
+        "window_automation",
         "rendering",
         "depth_scene",
         "runtime",
@@ -1762,8 +1717,6 @@ void ZayAppData::InitWidget(ZayWidget* widget, const String viewname)
         "vds",
     };
     const ZayGlue::Bindings GlueBindings(this, widget, viewname, mGlueHost);
-    if(HasWindowAutomation(viewname))
-        ZayGlue::Add("window_automation", NewZayson, GlueBindings);
     for(chars GlueClass : GlueClasses)
         ZayGlue::Add(GlueClass, NewZayson, GlueBindings);
 
@@ -2121,6 +2074,7 @@ bool ZayAppData::SetAppUrl(const String& url)
     {
         ClearSiteState();
         Asset::SetWebFilesUrl();
+        ZayWidgetDOM::SetValue("program.remote_site","0");
         ZayWidgetDOM::RemoveVariables("deck.");
         ZayWidgetDOM::SetValue("deck.list.count","0");
         ZayWidgetDOM::SetValue("deck.focus","-1");

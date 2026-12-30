@@ -208,35 +208,6 @@ namespace
     }
     #endif
 
-    bool LocalPrintSite()
-    {
-        const chars Site = Asset::GetWebFilesUrl();
-        if(!Site) return false;
-        const std::string Url(Site);
-        size_t Begin = 0;
-        if(Url.compare(0, 7, "http://") == 0) Begin = 7;
-        else if(Url.compare(0, 8, "https://") == 0) Begin = 8;
-        else return false;
-        if(Url.find_first_of("\\\r\n\t ") != std::string::npos) return false;
-        const std::string Authority = Url.substr(Begin, Url.find_first_of("/?#", Begin) - Begin);
-        const size_t Colon = Authority.find(':');
-        const std::string Name = Authority.substr(0, Colon);
-        if(Name != "localhost" && Name != "127.0.0.1") return false;
-        if(Colon != std::string::npos)
-        {
-            const std::string Port = Authority.substr(Colon + 1);
-            if(Port.empty() || Port.size() > 5) return false;
-            sint32 N = 0;
-            for(char C : Port)
-            {
-                if(C < '0' || '9' < C) return false;
-                N = N * 10 + C - '0';
-            }
-            if(N < 1 || 65535 < N) return false;
-        }
-        return true;
-    }
-
     bool PrintPortExists(const String& port)
     {
         if(port.Length() == 0 || port == "OFF" || port.Find(0, "|") != -1) return false;
@@ -573,7 +544,7 @@ bool GlueDeviceChannel::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
     {
         if(!params.CanReturn()) return;
         String Result = "OFF";
-        if(params.ParamCount() == 1 && LocalPrintSite())
+        if(params.ParamCount() == 1)
         {
             const String Current = params.Param(0).ToText();
             const Strings Ports = Platform::Serial::GetAllNames();
@@ -614,7 +585,6 @@ bool GlueDeviceChannel::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
         #if BOSS_WASM
             if(S.browser.Busy()) return -4;
         #endif
-        if(!LocalPrintSite()) return -1;
         if(!ValidPrintBaud(baud) || !PrintPortExists(port) || title.Length() > 128) return -1;
         std::string Wire("\x1B\x40", 2);
         if(!AppendPrintLogo(Wire, logo))
@@ -667,7 +637,7 @@ bool GlueDeviceChannel::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bin
     NewZayson.AddGlue("serialprintlist", ZAY_DECLARE_GLUE(params, SubmitPrint, PrintViewName)
     {
         if(!params.CanReturn()) return;
-        if(params.ParamCount() != 5 || !LocalPrintSite()) {params.Return("-1"); return;}
+        if(params.ParamCount() != 5) {params.Return("-1"); return;}
         const String Dom = params.Param(4).ToText();
         const String Prefix = "d." + PrintViewName + '.';
         if(Dom.Left(Prefix.Length()) != Prefix || Dom.Length() <= Prefix.Length())

@@ -289,7 +289,7 @@ namespace ZayNodeSnapshot
         std::string normal, requested;
 
         // Default joining still stringifies every field. Only this explicit
-        // subscription uses JSON true. Never pass credentials on a fallback.
+        // subscription uses JSON true. Check ticket expiry on every connection.
         template<class Quote>
         void Build(const std::string& event,
             const std::vector<std::pair<std::string, std::string>>& fields, Quote quote)
@@ -324,7 +324,7 @@ namespace ZayNodeSnapshot
         }
 
         bool CanRequest(const std::string& url, long long now) const
-        { return !requested.empty() && url.compare(0, 6, "wss://") == 0 && Live(sub.expires, now); }
+        { return !requested.empty() && (url.compare(0, 6, "wss://") == 0 || url.compare(0, 5, "ws://") == 0) && Live(sub.expires, now); }
     };
 
     inline std::string Redacted(const Json& frame)

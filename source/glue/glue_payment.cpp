@@ -464,12 +464,6 @@ namespace
     {
         // 한 프로세스에서 동시에 하나만 진행. 위젯 이동으로 결제 중복 요청하지 않는다.
         id_tasking task = nullptr;
-        bool confirming = false;
-        sint32 confirm_procedure = -1;
-        ZayGlue::Host confirm_host;
-        String confirm_view;
-        String confirm_message;
-        String confirm_packet;
         bool reconcile_required = false;
         bool result_pending = false;
         bool prepared_retry = false;
@@ -484,10 +478,6 @@ namespace
         String prepared_packet;
         String prepared_van;
         String prepared_operation;
-        String prepared_amount;
-        String prepared_terminal;
-        String prepared_original_date;
-        String prepared_original_approval;
         std::chrono::steady_clock::time_point prepared_at;
     };
 
@@ -501,40 +491,6 @@ namespace
     {
         const chars Url = Asset::GetWebFilesUrl();
         return viewname + '|' + String(Url? Url : "");
-    }
-
-    bool IsLocalAppSite(const std::string& url)
-    {
-        size_t Begin = 0;
-        if(url.compare(0, 7, "http://") == 0) Begin = 7;
-        else if(url.compare(0, 8, "https://") == 0) Begin = 8;
-        else return false;
-        if(url.find_first_of("\\\r\n\t ") != std::string::npos)
-            return false;
-        const size_t End = url.find_first_of("/?#", Begin);
-        const std::string Authority = url.substr(Begin, End == std::string::npos? End : End - Begin);
-        const size_t Colon = Authority.find(':');
-        const std::string Host = Authority.substr(0, Colon);
-        if(Host != "localhost" && Host != "127.0.0.1")
-            return false;
-        if(Colon != std::string::npos)
-        {
-            const std::string Port = Authority.substr(Colon + 1);
-            if(!IsDigits(Port, 1, 5) || Number(Port) == 0 || 65535 < Number(Port))
-                return false;
-        }
-        return true;
-    }
-
-    String DisplayOwner(const String& owner)
-    {
-        String Result;
-        for(sint32 i = 0, iend = (owner.Length() < 180)? owner.Length() : 180; i < iend; ++i)
-        {
-            const uint08 C = (uint08) owner[i];
-            Result += (0x20 <= C && C <= 0x7E)? (char) C : '?';
-        }
-        return Result;
     }
 
     bool IsDom(const String& dom)
@@ -609,50 +565,6 @@ namespace
         BOSS_TRACE("[VAN] COLLECT ticket=%d status=%d reconcile=%d", S.ticket, S.status, S.reconcile_required? 1 : 0);
     }
 
-    void ConfirmPayment(payload data)
-    {
-        (void) data;
-        auto& S = State();
-        if(!S.confirming || S.confirm_procedure == -1)
-            return;
-        // One-shot. A nested native message loop must never reopen the dialog.
-        const sint32 Procedure = S.confirm_procedure;
-        S.confirm_procedure = -1;
-        Platform::SubProcedure(Procedure);
-
-        const auto Host = S.confirm_host;
-        const String ViewName = S.confirm_view;
-        const String Packet = S.confirm_packet;
-        const String Message = S.confirm_message;
-        S.confirm_packet.Empty();
-        S.confirm_message.Empty();
-
-        PaymentResult Failed;
-        if(!Host.IsAlive() || S.owner != Owner(ViewName))
-            Failed.error = "OWNER_CHANGED_BEFORE_CONFIRM";
-        else
-        {
-            BOSS_TRACE("[VAN] CONFIRM begin (deferred UI procedure)");
-            const sint32 Confirmed = Platform::Popup::MessageDialog("VAN Payment", Message, DBT_YesNo);
-            BOSS_TRACE("[VAN] CONFIRM end: %d", Confirmed);
-            if(Confirmed != 0)
-                Failed.error = "USER_CANCELLED";
-            else if(!Host.IsAlive() || S.owner != Owner(ViewName))
-                Failed.error = "OWNER_CHANGED_BEFORE_SEND";
-            else
-            {
-                S.task = Tasking::Create(RunPayment, (S.van + '|' + Packet).ToBuffer());
-                if(!S.task)
-                    Failed.error = "TASK_CREATE_FAILED";
-            }
-        }
-        if(!S.task)
-        {
-            S.status = PS_NotSent;
-            S.result = PackResult(Failed);
-        }
-        S.confirming = false;
-    }
 }
 
 bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
@@ -671,7 +583,7 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
         if(Host.IsAlive() && params.ParamCount() == 1 && IsSupportedPlatform())
         if(auto Adapter = FindVan(params.Param(0).ToText()))
         {
-            if(State().task || State().confirming)
+            if(State().task)
                 Result = -2;
             else
             {
@@ -694,7 +606,7 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
         String Packet;
         Collect();
         auto& S = State();
-        if(Host.IsAlive() && IsSupportedPlatform() && !S.task && !S.confirming && !S.result_pending)
+        if(Host.IsAlive() && IsSupportedPlatform() && !S.task && !S.result_pending)
         {
             S.prepared_packet.Empty();
             S.prepared_retry = false;
@@ -717,25 +629,20 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
                         In.original_approval = Text(params.Param(8).ToText());
                     }
                     std::string Wire;
-                    const chars SiteUrl = Asset::GetWebFilesUrl();
-                    const bool LocalRetry = (Retry && In.operation == "card_cancel" && SiteUrl && IsLocalAppSite(SiteUrl));
-                    if((!Retry || LocalRetry) && Adapter->MakePacket(In, Wire))
+                    const bool VerifiedRetry = Retry && In.operation == "card_cancel";
+                    if((!Retry || VerifiedRetry) && Adapter->MakePacket(In, Wire))
                     {
                         const String Candidate(Wire.c_str(), (sint32) Wire.size());
-                        // 미확인 거래 잠금은 같은 로컬 앱의 동일 취소 전문에만 예외를 허용한다.
-                        if(!S.reconcile_required || (LocalRetry && S.owner == Owner(ViewName) && S.van == VanName &&
+                        // 미확인 거래 잠금은 같은 앱의 동일 취소 전문에만 예외를 허용한다.
+                        if(!S.reconcile_required || (VerifiedRetry && S.owner == Owner(ViewName) && S.van == VanName &&
                             (S.status == PS_AgentError || S.status == PS_Unknown) && S.last_request_packet == Candidate))
                         {
                             Packet = Candidate;
-                            S.prepared_retry = LocalRetry;
+                            S.prepared_retry = VerifiedRetry;
                             S.prepared_packet = Packet;
                             S.prepared_owner = Owner(ViewName);
                             S.prepared_van = VanName;
                             S.prepared_operation = String(In.operation.c_str());
-                            S.prepared_amount = String(In.amount.c_str());
-                            S.prepared_terminal = String(In.terminal.c_str());
-                            S.prepared_original_date = String(In.original_date.c_str());
-                            S.prepared_original_approval = String(In.original_approval.c_str());
                             S.prepared_at = std::chrono::steady_clock::now();
                         }
                     }
@@ -744,17 +651,17 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
         }
         params.Return('\'' + Packet + '\'');
     }, "[Van:'DAOWIN'][Operation:'card_approve'][Terminal:'12345678'][Amount:1000][Vat:91][TaxFree:0][Option:'00']#[OriginalDate:'20261202'][OriginalApproval:'12345678']#[Retry:'retry_verified']",
-        "VAN 전문 생성(card_approve/card_cancel/cash_approve/cash_cancel, 실패시 빈 문자열, retry_verified는 로컬에서 미취소 확인 후 동일 카드취소 재시도 전용)");
+        "VAN 전문 생성(card_approve/card_cancel/cash_approve/cash_cancel, 실패시 빈 문자열, retry_verified는 미취소 확인 후 동일 카드취소 재시도 전용)");
 
     ////////////////////////////////////////////////////////////////////////////////
-    // vanrequest: 1회성 전문 송신. 로컬 앱은 직접 진행, 원격 앱은 지연 확인창.
+    // vanrequest: 1회성 전문 송신. 앱 주소와 관계없이 동일한 비동기 송신 경로 사용.
     NewZayson.AddGlue("vanrequest", ZAY_DECLARE_GLUE(params, Host, ViewName)
     {
         if(!params.CanReturn())
             return;
         Collect();
         auto& S = State();
-        if(!Host.IsAlive() || !IsSupportedPlatform() || params.ParamCount() != 3 || S.task || S.confirming || S.result_pending)
+        if(!Host.IsAlive() || !IsSupportedPlatform() || params.ParamCount() != 3 || S.task || S.result_pending)
         {
             params.Return("0");
             return;
@@ -771,8 +678,7 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
             return;
         }
         const String Operation = S.prepared_operation;
-        const chars RequestSite = Asset::GetWebFilesUrl();
-        if((S.prepared_retry && (!RequestSite || !IsLocalAppSite(RequestSite) || Operation != "card_cancel")) ||
+        if((S.prepared_retry && Operation != "card_cancel") ||
             (S.reconcile_required && (!S.prepared_retry || S.owner != CurOwner || S.van != VanName ||
                 (S.status != PS_AgentError && S.status != PS_Unknown) || S.last_request_packet != Packet)))
         {
@@ -786,11 +692,6 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
         // 잠금은 검증된 동일 요청의 실제 접수 시에만 해제한다.
         S.reconcile_required = false;
         S.last_request_packet = Packet;
-        String Message = String::Format("App: %s\nVAN: %s\nOperation: %s\nAmount: %s KRW\nTerminal: %s",
-            (chars) DisplayOwner(CurOwner), (chars) VanName, (chars) Operation, (chars) S.prepared_amount, (chars) S.prepared_terminal);
-        if(0 < S.prepared_original_date.Length())
-            Message += String::Format("\nOriginal: %s / %s", (chars) S.prepared_original_date, (chars) S.prepared_original_approval);
-        Message += "\n\n실제 결제 또는 취소 요청을 전송하시겠습니까?";
         if(S.ticket == 2147483647)
             S.ticket = 0;
         ++S.ticket;
@@ -798,50 +699,22 @@ bool GluePayment::Register(ZaySon& NewZayson, const ZayGlue::Bindings& bindings)
         S.dom = Dom;
         S.van = VanName;
         S.status = PS_Pending;
+        S.result_pending = true;
         PaymentResult Pending;
         Pending.status = PS_Pending;
         S.result = PackResult(Pending);
         Store(Dom, S.ticket, S.result);
-        // 로컬 POS에서 이미 결제/취소 버튼을 눌렀으므로 별도 네이티브 확인창은 생략한다.
-        // 원격 앱에는 기존 확인을 유지한다. 중복 요청/미확인 거래 차단은 공통이다.
-        const chars SiteUrl = Asset::GetWebFilesUrl();
-        if(SiteUrl && IsLocalAppSite(SiteUrl))
-        {
-            S.result_pending = true;
-            BOSS_TRACE("[VAN] LOCAL APP request (no additional confirmation)");
-            S.task = Tasking::Create(RunPayment, (S.van + '|' + Packet).ToBuffer());
-            if(!S.task)
-            {
-                PaymentResult Failed;
-                Failed.error = "TASK_CREATE_FAILED";
-                S.status = PS_NotSent;
-                S.result = PackResult(Failed);
-                Store(Dom, S.ticket, S.result);
-            }
-            params.Return(String::FromInteger(S.ticket));
-            return;
-        }
-        // 원격 앱에서는 현재 위젯 실행을 종료한 뒤 확인창을 연다.
-        S.confirm_host = Host;
-        S.confirm_view = ViewName;
-        S.confirm_message = Message;
-        S.confirm_packet = Packet;
-        S.confirming = true;
-        S.result_pending = true;
-        S.confirm_procedure = Platform::AddProcedure(PE_100MSEC, ConfirmPayment);
-        if(S.confirm_procedure == -1)
+        BOSS_TRACE("[VAN] request");
+        S.task = Tasking::Create(RunPayment, (S.van + '|' + Packet).ToBuffer());
+        if(!S.task)
         {
             PaymentResult Failed;
-            Failed.error = "CONFIRM_SCHEDULE_FAILED";
+            Failed.error = "TASK_CREATE_FAILED";
             S.status = PS_NotSent;
             S.result = PackResult(Failed);
-            S.confirm_packet.Empty();
-            S.confirm_message.Empty();
-            S.confirming = false;
-            S.result_pending = false;
             Store(Dom, S.ticket, S.result);
-            params.Return("0");
-            return;
+            // No worker exists. The final failure is already in the DOM.
+            S.result_pending = false;
         }
         params.Return(String::FromInteger(S.ticket));
     }, "[Van:'DAOWIN'][Dom:'d.payment'][Packet:packet]", "VAN 비동기 거래 요청(반환값: ticket, 0은 미요청)");

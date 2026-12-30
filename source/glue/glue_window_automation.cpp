@@ -2007,6 +2007,40 @@ struct Runtime final {
     PauseEditor editor;
     std::atomic<bool> enteringText{false};
     std::mutex orderChange;
+    // The Windows access token belongs to this process, not the selected target.
+    // Only the new process can report elevated status after UAC approval.
+    int elevation=Utility::GetProgramElevation();
+    bool relaunching=false;
+
+    static string launchArgument(const string& s) {
+        // One Windows argv element, including embedded quotes and trailing slashes.
+        string result="\"";
+        size_t slashes=0;
+        for(char ch:s) {
+            if(ch=='\\') {++slashes;continue;}
+            result.append(ch=='"'?2*slashes+1:slashes,'\\');
+            result+=ch;
+            slashes=0;
+        }
+        result.append(2*slashes,'\\');
+        return result+'"';
+    }
+    void relaunchAdmin() {
+        elevation=Utility::GetProgramElevation();
+        if(elevation<0) throw std::runtime_error("ERR_ADMIN_QUERY");
+        if(elevation) throw std::runtime_error("INFO_ADMIN_ACTIVE");
+
+        // Resolve the active deck and app even if ZayApp originally launched
+        // on its home page. Do not replay the browser's one-time launch link.
+        string args="-zay-admin-restart "+std::to_string(Utility::GetProcessID())+
+            " -app "+launchArgument(scope);
+        if(!origin.empty()) args+=" -url "+launchArgument(origin)+" -preview 1";
+        const auto result=Utility::RelaunchProgramAsAdmin(Platform::GetWindowHandle(),args.c_str());
+        if(result==0) return; // UAC declined. Keep selection, page and status unchanged.
+        if(result!=1) throw std::runtime_error("ERR_ADMIN_RELAUNCH");
+        relaunching=true;
+    }
+
     SizeMenu sizes;
     // Invalidate the previous read without destroying a running std::async
     // future on the UI thread. A slow read for A can never populate B.
@@ -2057,7 +2091,7 @@ struct Runtime final {
         displayCounts();
     }
     void refreshLearning() {
-        if(scope!="k1qc" || job!=Job::Idle || !target.id || target.isOwn || targetClosed ||
+        if(job!=Job::Idle || !target.id || target.isOwn || targetClosed ||
            sizes.resizing() || !sizes.current.valid()) return;
         if(pendingCounts.valid()) {
             if(pendingCounts.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
@@ -2108,7 +2142,6 @@ struct Runtime final {
         });
     }
     void syncSizes(bool show) {
-        if(scope!="k1qc") return;
         const auto now=nowMs();
         const bool idle=job==Job::Idle && target.id && !target.isOwn && !targetClosed && !review;
         const bool observed=show && guides.fit>=0 && !guides.extent.empty();
@@ -2147,7 +2180,6 @@ struct Runtime final {
         publishSizes();
     }
     void sizeCommand(const String& cmd,int slot) {
-        if(scope!="k1qc") throw std::runtime_error("ERR_SIZE_SELECTION");
         if(cmd=="close") {sizes.close();publishSizes();return;}
         if(job!=Job::Idle || !sizes.ready || sizes.resizing() || review || !target.id ||
            target.isOwn || targetClosed) throw std::runtime_error("ERR_SIZE_SELECTION");
@@ -2183,7 +2215,7 @@ struct Runtime final {
     bool reviewShown=false;
     void clearReview() {review.reset();reviewShown=false;}
     void answerReview(const String& decision) {
-        if(job==Job::Run && paused && !cancelled && !done && scope=="k1qc") {
+        if(job==Job::Run && paused && !cancelled && !done) {
             editor.answer(decision);
             return;
         }
@@ -2291,7 +2323,7 @@ struct Runtime final {
         if(!changing || enteringText) return;
         const auto frame=orderFrame;
         if(!frame) return;
-        if(job!=Job::Run || done || cancelled || scope!="k1qc" || !target.id ||
+        if(job!=Job::Run || done || cancelled || !target.id ||
             target.isOwn || frame!=Platform::GetWindowHandle()) {
             releaseOrder();
             return;
@@ -2337,7 +2369,7 @@ struct Runtime final {
         orderDelayMs=std::min(1000,orderDelayMs*2);
     }
     void enterText(Device& dev,const Action& a,const string& value) {
-        if(scope!="k1qc" || !dev.view.host || a.kind!="tap" || !KeyboardText::valid(value.data(),value.size()))
+        if(!dev.view.host || a.kind!="tap" || !KeyboardText::valid(value.data(),value.size()))
             throw std::runtime_error("ERR_TEXT_REQUIREMENTS");
         // Drain any outstanding order change. Keep recovery, captures and
         // bounds probes out of the interval reserved for the verified click.
@@ -2373,7 +2405,7 @@ struct Runtime final {
         std::lock_guard<std::mutex> guard(lock);last="INFO_INPUT_TEXT";
     }
     void beginOrder(sint64 frame) {
-        if(!frame || scope!="k1qc" || !target.id || job!=Job::Run) return;
+        if(!frame || !target.id || job!=Job::Run) return;
         orderFrame=frame;
         nextOrderProbe=0;
         maintainOrder();
@@ -2387,7 +2419,7 @@ struct Runtime final {
             const double ratio=Platform::Graphics::GetDevicePixelRatio();
             try {
                 const auto area=viewport(x,y,width,height,ratio);
-                const bool idle=!sizes.open && !sizes.resizing() && inspect==1 && mask>=0 && mask<=50 && scope=="k1qc" &&
+                const bool idle=!sizes.open && !sizes.resizing() && inspect==1 && mask>=0 && mask<=50 &&
                     job==Job::Idle && !review && !targetClosed;
                 // A different app can move between the host and its owned popup
                 // without changing a single pixel of geometry. Check before any
@@ -2452,7 +2484,7 @@ struct Runtime final {
         auto q=std::make_shared<PendingImage>();
         // Keep even an interrupted capture with the selected program.
         const auto root=directory();
-        auto base=(scope=="k1qc")?programDirectory(root,program(),true):root.parent_path();
+        auto base=programDirectory(root,program(),true);
         if(sizedStorage()) base=sizeDirectory(base,im.rootWidth,im.rootHeight);
         if(!fs::is_directory(base)) throw std::runtime_error("ERR_DATA_FOLDER_MISSING");
         auto folder=base/("capture-"+std::to_string(Utility::GetProcessID())+"-"+std::to_string(nowMs()));
@@ -2549,7 +2581,7 @@ struct Runtime final {
         if(worker.joinable()) worker.join();
     }
     bool usable() {
-        if(revoked || !host.IsAlive() || origin!=site()) {
+        if(revoked || !host.IsAlive()) {
             cancelled=true; revoked=true;
 #if BOSS_WINDOWS
             releaseOrder();
@@ -2567,13 +2599,15 @@ struct Runtime final {
 #endif
         auto base=fs::u8path(path);
         if(!base.is_absolute()) throw std::runtime_error("ERR_USER_FOLDER");
-        if(scope=="k1qc" && !legacy) return base/"ZayApp"/"k1qc";
-        // Only needed for the first K1QC upgrade and other site-scoped views.
+        const auto app=base/"ZayApp"/scope;
+        if(!legacy && fs::is_directory(app)) return app;
+        // Continue using existing site-scoped histories without moving files.
         std::uint64_t key=14695981039346656037ull;
         for(unsigned char c:origin) key=(key^c)*1099511628211ull;
-        return base/"ZayApp"/"Automation"/(std::to_string(key)+"_"+scope)/"Runs";
+        const auto runs=base/"ZayApp"/"Automation"/(std::to_string(key)+"_"+scope)/"Runs";
+        return legacy || fs::is_directory(runs) ? runs : app;
     }
-    bool sizedStorage() const {return BOSS_WINDOWS && scope=="k1qc";}
+    bool sizedStorage() const {return BOSS_WINDOWS;}
     // This Windows layout is intentionally a fresh store. Do not copy, move
     // or rewrite any former flat files or old site-scoped Runs directories.
     fs::path storage(const string& name) const {
@@ -2581,7 +2615,7 @@ struct Runtime final {
         if(sizedStorage()) {
             if(fs::is_symlink(root)) throw std::runtime_error("ERR_DATA_FOLDER_PATH");
             fs::create_directories(root);
-        } else if(scope=="k1qc") prepareStorage(root,directory(true),BOSS_WINDOWS);
+        } else if(root!=directory(true)) prepareStorage(root,directory(true),BOSS_WINDOWS);
         else migrateStorage(root,BOSS_WINDOWS,name);
         return root;
     }
@@ -2699,7 +2733,7 @@ struct Runtime final {
             finish();
             if(!control && job!=Job::Idle) return false;
 #if BOSS_WINDOWS
-            if(!control && sizes.resizing()) return false;
+            if(!control && (sizes.resizing() || relaunching)) return false;
 #endif
             f();return true;
         } catch(const fs::filesystem_error&) { message="ERR_STORAGE_FILE"; }
@@ -2712,7 +2746,7 @@ struct Runtime final {
 #if BOSS_WINDOWS
         const auto owner=recoverPending.load();
         if(orderFrame) maintainOrder(owner && owner==orderFrame);
-        else if(scope!="k1qc" && owner && (job==Job::Run || job==Job::Gesture) &&
+        else if(owner && (job==Job::Run || job==Job::Gesture) &&
                 !cancelled && !paused && !done && owner==Platform::GetWindowHandle()) {
             Platform::SetWindowFlash(true);
             Platform::SetWindowRaise(true);
@@ -2755,7 +2789,7 @@ struct Runtime final {
             // The run's usual foreground check is suspended while asking.
             // Request it once, only for a new prompt over our selected target.
             if(!hadPrompt && editor.prompting() && !enteringText &&
-                scope=="k1qc" && target.id && !target.isOwn) {
+                target.id && !target.isOwn) {
                 // A virtual run has no foreground lease. Notify without activation.
                 if(!orderFrame) Platform::SetWindowFlash(true);
                 else if(orderFrame==Platform::GetWindowHandle()) {
@@ -2793,8 +2827,10 @@ struct Runtime final {
         number("request",0);
 #endif
 #if BOSS_WINDOWS
-        number("busy",job!=Job::Idle || sizes.resizing());
+        number("elevated",elevation);
+        number("busy",job!=Job::Idle || sizes.resizing() || relaunching);
 #else
+        number("elevated",-1);
         number("busy",job!=Job::Idle);
 #endif
         number("live", live);number("paused",paused);number("finished",ended);
@@ -2879,7 +2915,7 @@ struct Runtime final {
                 }
 #endif
                 if(hasReport(dir)) {
-                    if(scope!="k1qc" && allPrograms && !legacyRun(dir)) reports.push_back(dir);
+                    if(allPrograms && !legacyRun(dir)) reports.push_back(dir);
                     return;
                 }
                 collectRuns(dir);
@@ -2892,6 +2928,9 @@ struct Runtime final {
                 return a<b;
             });
         } else {
+#if BOSS_WINDOWS
+            if(elevation<0) elevation=Utility::GetProgramElevation();
+#endif
             for(auto& w:enumerate()) if((kind==1)==w.isOwn) windows.push_back(w);
         }
         listing=kind;message.clear();
@@ -2904,7 +2943,7 @@ struct Runtime final {
         string label=w.title.empty()?w.exe:(w.isOwn || w.exe==w.title)?w.title:w.title+"  /  "+w.exe;
 #if BOSS_WINDOWS
         // A label is not an OS identity. Make otherwise indistinguishable instances selectable.
-        if(scope=="k1qc" && !w.isOwn && std::any_of(windows.begin(),windows.end(),[&](const Window& other) {
+        if(!w.isOwn && std::any_of(windows.begin(),windows.end(),[&](const Window& other) {
             return other.id!=w.id && other.title==w.title && other.exe==w.exe;
         })) label="PID "+std::to_string(w.pid)+" / HWND "+std::to_string(w.id)+"  ·  "+label;
 #endif
@@ -2932,7 +2971,7 @@ struct Runtime final {
 #endif
         const auto previous=program();
 #if BOSS_WINDOWS
-        const auto key=(selected && scope=="k1qc")?desktopLearningKey(selected->path,selected->title):string();
+        const auto key=selected?desktopLearningKey(selected->path,selected->title):string();
         if(!selected || selected->id!=target.id || selected->pid!=target.pid ||
             selected->path!=target.path || key!=target.learningKey) {
             textInputs.reset();
@@ -3011,7 +3050,7 @@ struct Runtime final {
 #if BOSS_WINDOWS
         if(sizedStorage()) grouped=childDir(root,parent.parent_path()) && sizeChild(parent.parent_path(),parent);
 #endif
-        if(dir.empty() || fs::is_symlink(root) || (!grouped && (parent!=root || scope=="k1qc")) || !childDir(parent,dir) ||
+        if(dir.empty() || fs::is_symlink(root) || (!grouped && parent!=root) || !childDir(parent,dir) ||
             (target.id && (index==-1 || !allPrograms) &&
              parent!=selectedDirectory(programDirectory(root,program(),BOSS_WINDOWS))) ||
             !hasReport(dir) || legacyRun(dir)) throw std::runtime_error("ERR_REPORT_MISSING");
@@ -3043,7 +3082,7 @@ struct Runtime final {
         // Keep the learned totals visible while the first capture and restore
         // are pending. The new session always starts with zero input and changes.
         Status initial;
-        if(scope=="k1qc" && !cfg.observeOnly && cfg.mode!="learn") {
+        if(!cfg.observeOnly && cfg.mode!="learn") {
             initial.screens=latest.screens;
             initial.buttons=latest.buttons;
         }
@@ -3058,7 +3097,7 @@ struct Runtime final {
 #if BOSS_WINDOWS
         editor.clear();
         editor.mask=cfg.mask;
-        if(scope=="k1qc" && view.host && !cfg.observeOnly && !textInputs)
+        if(view.host && !cfg.observeOnly && !textInputs)
             textInputs=makeTextInputs();
 #endif
         start(Job::Run,[this,cfg,view,owner,virtualMouse]()mutable {
@@ -3083,7 +3122,7 @@ struct Runtime final {
             hooks.targetMinimized=[&]{return dev.minimizedAfterInput();};
 #if BOSS_WINDOWS
             CaptureDiagnostics diagnostics;
-            if(scope=="k1qc") {
+            {
                 cfg.windowTitle=target.title;
                 diagnostics.virtualMouse=virtualMouse;
                 diagnostics.hostPid=Utility::GetProcessID();
@@ -3097,7 +3136,7 @@ struct Runtime final {
             bool previewPopup=false;
             if(virtualMouse) dev.pointer=[this](sint32 x,sint32 y,bool down){guides.movePointer(x,y,down);};
             dev.pauseRequested=[this]{return paused.load();};
-            if(scope=="k1qc" && view.host && !cfg.observeOnly) {
+            if(view.host && !cfg.observeOnly) {
                 hooks.textInputs=textInputs;
                 hooks.decodePng=decodePng;
                 hooks.typeText=[&](const Action& a,const string& value){enterText(dev,a,value);};
@@ -3121,7 +3160,7 @@ struct Runtime final {
                     return frozen;
                 };
             }
-            if(scope=="k1qc") hooks.review=[this](Review item){
+            hooks.review=[this](Review item){
                 if(item.save) incomingReview=std::make_unique<ReviewCard>(std::move(item));
             };
             hooks.onSnapshot=[&]{
@@ -3149,7 +3188,7 @@ struct Runtime final {
                 std::lock_guard<std::mutex> guard(lock);
                 const int screens=latest.screens,buttons=latest.buttons;
                 latest=status;
-                if(scope=="k1qc" && !status.screens) {
+                if(!status.screens) {
                     latest.screens=screens;
                     latest.buttons=buttons;
                 }
@@ -3226,9 +3265,8 @@ struct Runtime final {
         }
     }
     void runFlow(Config cfg,Viewport view={},bool virtualMouse=false) {
-        if(virtualMouse && (!BOSS_WINDOWS || scope!="k1qc" || !view.host || cfg.observeOnly))
+        if(virtualMouse && (!BOSS_WINDOWS || !view.host || cfg.observeOnly))
             throw std::runtime_error("ERR_VIRTUAL_MOUSE_PLATFORM");
-        if(scope=="k1qc") cfg.mask=0;
         if(!target.id) throw std::runtime_error("ERR_TARGET_REQUIRED");
         if(cfg.mode!="auto" && cfg.mode!="learn" && cfg.mode!="replay") throw std::runtime_error("ERR_RUN_MODE");
         if(cfg.seconds<1 || cfg.seconds>14400 || cfg.mask<0 || cfg.mask>50 ||
@@ -3275,7 +3313,7 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
     },"","지원 환경 0 미지원, 1 데스크톱, 2 태블릿");
     z.AddGlue("window_refresh",ZAY_DECLARE_GLUE(p,state,publish) {
         publish(p,state->request([&]{state->refresh();},true));
-    },"","automation DOM 갱신. status는 메시지 코드, statusArg1/2는 인자, statusNotice는 추가 코드. snapshot은 분석 이미지 전달 누계, photos는 보고서·분석 캡처 누계, pixelRatio100은 화면 배율(%), fullscreen은 Windows 전체 화면 여부");
+    },"","automation DOM 갱신. elevated는 현재 프로세스 권한(1 관리자, 0 일반, -1 확인 불가 또는 미지원). status는 메시지 코드, statusArg1/2는 인자, statusNotice는 추가 코드. snapshot은 분석 이미지 전달 누계, photos는 보고서·분석 캡처 누계, pixelRatio100은 화면 배율(%), fullscreen은 Windows 전체 화면 여부");
     z.AddGlue("window_break",ZAY_DECLARE_GLUE(p,publish) {
 #if BOSS_WINDOWS
         publish(p,Utility::IsProgramBreak());
@@ -3303,7 +3341,7 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
     z.AddGlue("window_outlines",ZAY_DECLARE_GLUE(p,state,publish) {
         publish(p,p.ParamCount()>=5 && p.ParamCount()<=7 && state->request([&]{
             const auto inspect=p.ParamCount()>5?p.Param(5).ToInteger():0;
-            const auto mask=state->scope!="k1qc" && p.ParamCount()>6?p.Param(6).ToInteger():0;
+            const auto mask=p.ParamCount()>6?p.Param(6).ToInteger():0;
             state->renderGuides(p.Param(0).ToInteger()!=0,p.Param(1).ToFloat(),p.Param(2).ToFloat(),
                 p.Param(3).ToFloat(),p.Param(4).ToFloat(),inspect==1?1:0,mask>=0 && mask<=50?int(mask):-1);
         },true));
@@ -3314,6 +3352,17 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
     z.AddGlue("window_outlines",ZAY_DECLARE_GLUE(p,publish){publish(p,false);},
         "[Show:1][X][Y][Width][Height][Inspect:0][Reserved:0]","현재 환경에서 창 외곽선 표시를 지원하지 않습니다.");
 #endif
+    z.AddGlue("window_relaunch_admin",ZAY_DECLARE_GLUE(p,state,publish) {
+#if BOSS_WINDOWS
+        // No executable or argument is accepted from the widget. A cancelled
+        // or failed request leaves the current window and its selection intact.
+        const bool ok=p.ParamCount()==0 && state->request([&]{state->relaunchAdmin();}) && state->relaunching;
+        publish(p,ok);
+        if(ok) Utility::ExitProgram();
+#else
+        publish(p,false);
+#endif
+    },"","Windows 권한 확인 후 현재 앱을 관리자 권한으로 다시 실행합니다. 새 프로세스 실행 성공 시 1, 취소·실패·미지원 시 0.");
     z.AddGlue("window_list",ZAY_DECLARE_GLUE(p,state,publish) {
         const int kind=p.ParamCount()==1?int(p.Param(0).ToInteger()):0;
         publish(p,(kind==0||kind==1) && state->request([&] {
@@ -3418,7 +3467,7 @@ bool GlueWindowAutomation::Register(BOSS::ZaySon& z,const Bindings& context)
             state->runFlow(c,view,mouse==1);
         }));
     },"[Mode:'auto'][Seconds][Reserved:0][Speed][Auto][DelayMs][Every][Step][Limit][VirtualMouse:0]#[X][Y][Width][Height]#[ReportLanguage]",
-        "대상 화면 탐색 또는 재생. Windows K1QC의 VirtualMouse=1은 대상 창에 메시지를 보냅니다. Windows에서 현재 창의 투명 영역을 클라이언트 논리 픽셀로 지정 가능");
+        "대상 화면 탐색 또는 재생. Windows에서 VirtualMouse=1은 대상 창에 메시지를 보냅니다. Windows에서 현재 창의 투명 영역을 클라이언트 논리 픽셀로 지정 가능");
     z.AddGlue("flow_rate",ZAY_DECLARE_GLUE(p,state,publish) {
         publish(p,p.ParamCount()==2 && state->request([&]{
             const double speed=p.Param(0).ToFloat();

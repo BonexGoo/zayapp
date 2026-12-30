@@ -70,8 +70,8 @@ namespace ZayPostDetail
             for(sint32 i = 0; i < count; ++i)
                 Publish(json[i], fields, prefix + String::FromInteger(i) + '.');
         }
-        else if(auto value = json.GetText())
-            SetText(prefix.Left(prefix.Length()-1), value);
+        else if(json.HasValue())
+            SetText(prefix.Left(prefix.Length()-1), json.GetText());
         else
             ZayWidgetDOM::SetValue(prefix + "count", "0");
     }
@@ -185,17 +185,8 @@ namespace ZayPostDetail
             return;
         }
         const Context json(ST_Json, SO_OnlyReference, response);
-        // The first field must be an actual top-level member. Empty arrays/objects
-        // may have no children in Context, so check presence by enumerating keys.
-        bool found = false;
-        for(sint32 i = 0; i < json.LengthOfNamable(); ++i)
-        {
-            chararray key;
-            const auto& child = json(i, &key);
-            if(data->fields[0] != String(&key[0])) continue;
-            found = (child.LengthOfNamable() || child.LengthOfIndexable() || !child.GetText());
-            break;
-        }
+        // A present field may be a scalar, an empty string, an array or an object.
+        const bool found = json(data->fields[0]).IsValid();
         if(!found)
         {
             Failed(*data, "RESPONSE_SCHEMA");
@@ -274,14 +265,7 @@ namespace ZayPostDetail
             if(ok && req.fields.Count() && trimmed.Left(1) == "{" && trimmed.Right(1) == "}")
             {
                 const Context json(ST_Json, SO_OnlyReference, response, response.Length());
-                bool found = false;
-                for(sint32 i = 0; i < json.LengthOfNamable(); ++i)
-                {
-                    chararray key;
-                    const auto& child = json(i, &key);
-                    if(req.fields[0] == String(&key[0]))
-                    {found = child.LengthOfNamable() || child.LengthOfIndexable() || !child.GetText(); break;}
-                }
+                const bool found = json(req.fields[0]).IsValid();
                 if(found)
                 {
                     Publish(json, req.fields, req.prefix + "data.");
@@ -332,13 +316,12 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         const String tlsOption = hasTlsOption? params.Param(argc - 1).ToText() : String("0");
         if(tlsOption != "0" && tlsOption != "1")
         { Failed(*data, "INVALID_TLS_OPTION"); return; }
-        const bool ignoreSslErrors = (tlsOption == "1");
         const String url = params.Param(1).ToText();
-        // Credentials must never be transmitted in a query, URL userinfo, or over HTTP.
-        if(url.Left(8) != "https://" || url.Length() <= 8 || url.Find(0, "?") >= 0 ||
-            url.Find(0, "#") >= 0 || url.Find(0, "@") >= 0 || url.Find(0, "\\") >= 0 ||
+        const bool ignoreSslErrors = (tlsOption == "1" && url.Left(8) == "https://");
+        if((url.Left(8) != "https://" && url.Left(7) != "http://") ||
+            url.Length() <= (url.Left(8) == "https://"? 8 : 7) ||
             url.Find(0, "\r") >= 0 || url.Find(0, "\n") >= 0)
-        { Failed(*data, "HTTPS_URL_REQUIRED"); return; }
+        { Failed(*data, "INVALID_HTTP_URL"); return; }
         const Strings requested = String::Split(params.Param(2).ToText(), ',');
         for(sint32 i = 0; i < requested.Count(); ++i)
         {
@@ -365,8 +348,8 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         Platform::Utility::SendRequest(url, Received, pending, body, headers, &pending->http, nullptr, ignoreSslErrors);
         BOSS_TRACE("[POST.GLUE] SendRequest returned");
         // No logging of credentials, form data or unfiltered responses.
-    }, "[DomNameD:'d.reply'][HttpsUrl:'https://example.com/api'][ResponseFields:'items,name'][CallBack:''][Headers:''][Key:'key'][Value:'value']#[IgnoreSSLErrors:0]",
-        "Asynchronous HTTPS form POST with response-field allowlist");
+    }, "[DomNameD:'d.reply'][Url:'https://example.com/api'][ResponseFields:'items,name'][CallBack:''][Headers:''][Key:'key'][Value:'value']#[IgnoreSSLErrors:0]",
+        "Asynchronous HTTP/HTTPS form POST with response-field allowlist");
 
     // Raw body POST, independent of the application's URL, protocol and business rules.
     NewZayson.AddGlue("restpostbody", ZAY_DECLARE_GLUE(params, host, DispatchCallback, state)
@@ -381,8 +364,8 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         const sint32 ticket = ++state->ticket;
         Store(prefix, ticket, 0, 0);
         const String url = params.Param(1).ToText();
-        if((url.Left(8) != "https://" && url.Left(7) != "http://") || url.Length() <= 7 ||
-            url.Find(0, "#") >= 0 || url.Find(0, "@") >= 0 || url.Find(0, "\\") >= 0 ||
+        if((url.Left(8) != "https://" && url.Left(7) != "http://") ||
+            url.Length() <= (url.Left(8) == "https://"? 8 : 7) ||
             url.Find(0, "\r") >= 0 || url.Find(0, "\n") >= 0)
         {Store(prefix, ticket, -1, 0, "INVALID_HTTP_URL"); return;}
         auto data = std::unique_ptr<BodyPayload>(new BodyPayload{
@@ -398,9 +381,7 @@ inline void RegisterRestPostForm(ZaySon& NewZayson, const ZayGlue::Host& host,
         const String tlsOption = (6 < argc)? params.Param(6).ToText() : String("0");
         if(tlsOption != "0" && tlsOption != "1")
         {Store(prefix, ticket, -1, 0, "INVALID_TLS_OPTION"); return;}
-        const bool ignoreSslErrors = (tlsOption == "1");
-        if(ignoreSslErrors && url.Left(8) != "https://")
-        {Store(prefix, ticket, -1, 0, "HTTPS_URL_REQUIRED"); return;}
+        const bool ignoreSslErrors = (tlsOption == "1" && url.Left(8) == "https://");
         data->limit = 5 < argc? (sint32) params.Param(5).ToInteger() : 1024 * 1024;
         if(data->limit < 1 || data->limit > 8 * 1024 * 1024)
         {Store(prefix, ticket, -1, 0, "INVALID_RESPONSE_LIMIT"); return;}

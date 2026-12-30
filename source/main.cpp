@@ -13,6 +13,26 @@ extern sint32 gMinWindowHeight;
 
 bool PlatformInit()
 {
+    #if BOSS_WINDOWS
+        // 관리자 재실행으로 생성된 새 프로세스만 이전 창의 PlatformQuit 저장을 기다린다.
+        // 일반 실행과 Windows에서 직접 관리자 권한으로 실행한 경우는 여기에 들어오지 않는다.
+        if(!String::Compare(Platform::Utility::GetArgument(1), "-zay-admin-restart")
+            && Platform::Utility::GetProgramElevation() == 1)
+        {
+            const chars Previous = Platform::Utility::GetArgument(2);
+            sint64 PreviousPID = 0;
+            if(!Previous || !*Previous) return false;
+            for(chars Digit = Previous; *Digit; ++Digit)
+            {
+                if(*Digit < '0' || '9' < *Digit) return false;
+                PreviousPID = PreviousPID * 10 + (*Digit - '0');
+                if(PreviousPID > 0xFFFFFFFFLL) return false;
+            }
+            if(!PreviousPID || !Platform::Utility::WaitForPreviousProgram(PreviousPID))
+                return false;
+        }
+    #endif
+
     Asset::SetWebFilesIndex("zayapp_index.json", "zayapp_index_v1", "zayapp_deck.json");
     #if BOSS_GENERATE_ASSET
         if(Asset::RebuildForEmbedded())

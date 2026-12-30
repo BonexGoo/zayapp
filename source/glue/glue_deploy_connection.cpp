@@ -127,14 +127,15 @@ bool branchName(const Str& s) {
 bool serviceUrl(Str& url) {
     // Optional public URL for display. Credentials never go to this host.
     if(url.empty())return true;
-    if(!line(url,2048) || url.compare(0,8,"https://")!=0 || url.find(' ')!=Str::npos)return false;
-    const auto slash=url.find('/',8);
-    const auto authority=url.substr(8,slash-8);
+    const auto head=url.compare(0,8,"https://")==0?8u:url.compare(0,7,"http://")==0?7u:0u;
+    if(!line(url,2048) || !head || url.find(' ')!=Str::npos)return false;
+    const auto slash=url.find('/',head);
+    const auto authority=url.substr(head,slash-head);
     const auto port=authority.find(':');
     if(!serverName(authority.substr(0,port)))return false;
     if(port!=Str::npos && !positive(authority.substr(port+1),65535))return false;
     if(url.back()!='/')url+='/';
-    if(url.size()>2048 || url.find("//",8)!=Str::npos)return false;
+    if(url.size()>2048 || url.find("//",head)!=Str::npos)return false;
     return slash==Str::npos || slash+1==url.size() || directory(url.substr(slash,url.size()-slash-1));
 }
 Str validate(GitHubSite& s) {
