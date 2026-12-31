@@ -11,10 +11,23 @@
     </queries>
     <application android:hardwareAccelerated="true" android:name="org.qtproject.qt.android.bindings.QtApplication" android:label="zayapp" android:icon="@drawable/icon">
         <activity android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
-		android:name="org.qtproject.qt.android.bindings.QtActivity" android:label="zayapp" android:resizeableActivity="true" android:screenOrientation="unspecified" android:launchMode="singleTop" android:exported="true">
+		android:name="com.zaylab.zayapp.ZayAppActivity" android:label="zayapp" android:resizeableActivity="true" android:screenOrientation="unspecified" android:launchMode="singleTask" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- QR 전용 경로. 일반 WASM 링크는 계속 브라우저에서 연다. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="zayapphome.com" android:path="/mobile/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="zayapp"/>
             </intent-filter>
 
             <!-- Application arguments -->

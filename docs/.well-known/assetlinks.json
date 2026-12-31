@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.zaylab.zayapp",
+      "sha256_cert_fingerprints": [
+        "BC:05:01:FD:E9:45:87:E4:CB:87:28:47:B3:82:F6:70:CC:91:22:48:ED:C7:4F:0E:5E:A8:CC:80:CE:BE:6D:E8"
+      ]
+    }
+  }
+]

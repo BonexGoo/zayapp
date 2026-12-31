@@ -289,6 +289,14 @@ ZAY_VIEW_API OnCommand(CommandType type, id_share in, id_cloned_share* out)
         const uint64 TickBeginMsec = Platform::Utility::CurrentTimeMsec();
         #if BOSS_WINDOWS
             m->ProcessSiteAddress(CurMsec);
+        #elif BOSS_ANDROID
+            // 네트워크 처리 도중 들어오는 재진입 틱에서는 사이트를 다시 교체하지 않는다.
+            if(m->mOpeningLink) return;
+            if(m->mLinkReady && CurMsec >= m->mNextLinkCheck)
+            {
+                m->mNextLinkCheck = CurMsec + 200;
+                m->OpenAndroidLink();
+            }
         #endif
         {
             // 상태 업데이트
@@ -1426,10 +1434,28 @@ void ZayAppData::ProcessSiteAddress(uint64 now)
 }
 #endif
 
+#if BOSS_ANDROID
+bool ZayAppData::OpenAndroidLink()
+{
+    String Id, Site;
+    if(mOpeningLink || !Platform::Utility::TakeAndroidLaunch(Id, Site)) return false;
+    mOpeningLink = true;
+    // 기존 사이트 상태 정리와 앱 단독 모드 선택을 평소와 같은 경로로 처리한다.
+    FinishAppDeck(SetAppUrl(Site), Id);
+    mOpeningLink = false;
+    return true;
+}
+#endif
+
 void ZayAppData::InitAppDeck()
 {
     // 실행 인자의 사이트를 먼저 열고 그 Deck에서만 앱을 선택한다.
     ZayWidgetDOM::RemoveVariables("settings.app_url_remote");
+    #if BOSS_ANDROID
+        // 첫 실행에서는 이전 사이트를 불러오기 전에 새 요청을 먼저 확인한다.
+        mLinkReady = true;
+        if(OpenAndroidLink()) return;
+    #endif
     String Url=Platform::Utility::GetLaunchParameter("url").Trim();
     String Id=Platform::Utility::GetLaunchParameter("app");
     #if BOSS_WINDOWS
@@ -2288,6 +2314,9 @@ bool ZayAppData::SetAppUrl(const String& url, SiteLoad mode)
     #if BOSS_WINDOWS
         // 실행 링크 및 일회성 HTTP 재시도는 다음 시작 시의 기본 사이트를 변경하지 않는다.
         if(!WebLink().mOpening && !IsRetry)
+    #elif BOSS_ANDROID
+        // QR 또는 직접 실행 주소로 사용자의 기본 사이트를 덮어쓰지 않는다.
+        if(!mOpeningLink)
     #endif
     if(Platform::Utility::GetLaunchParameter("preview") != "1")
     {

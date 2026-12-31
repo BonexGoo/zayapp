@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>ZayApp에서 이어서 열기</title>
+  <style>
+    * { box-sizing:border-box }
+    body { display:grid; place-items:center; min-height:100vh; min-height:100svh; margin:0; padding:16px;
+      font:16px/1.5 system-ui,"Malgun Gothic",sans-serif; color:#142343;
+      background:radial-gradient(ellipse at top,#e6f0ff,transparent 65%),#f6f8fc; }
+    main { width:min(100%,384px); border-radius:24px; background:white; padding:clamp(20px,6vw,32px);
+      box-shadow:0 16px 52px #203a7017,0 0 0 1px #3b60a00d; }
+    header { display:flex; align-items:center; gap:8px; font-size:18px; font-weight:760; letter-spacing:-.4px; color:#284eae; }
+    h1 { font-size:clamp(21px,5.5vw,26px); letter-spacing:-.045em; line-height:1.3; margin:24px 0 6px; overflow-wrap:anywhere; }
+    p { margin:0 0 24px; font-size:14px; line-height:1.55; color:#536581; overflow-wrap:anywhere; }
+    a { display:block; text-decoration:none; text-align:center; border-radius:13px; padding:13px 6px; margin-top:10px;
+      font-size:16px; font-weight:650; color:#234aa8; background:#ecf2ff; }
+    a:focus-visible { outline:3px solid #5b8dff; outline-offset:3px; }
+    #android, #android[hidden] + a { background:#3159cc; color:white; }
+    [hidden] { display:none }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="27" height="27" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <rect width="28" height="28" rx="8" fill="#3159cc"/>
+        <path d="M8 8h12L8 20h12" stroke="white" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.6"/>
+        <circle cx="20" cy="20" r="2.8" fill="#62e5cd"/>
+      </svg>ZayApp
+    </header>
+    <h1 id="title">웹에서 이어서 열기</h1>
+    <p id="site">zayapphome.com</p>
+    <a id="android" hidden>Android 앱에서 열기</a>
+    <a id="web" href="https://zayapphome.com/">웹에서 계속하기</a>
+  </main>
+  <script>
+  (() => {
+    'use strict';
+    // 앱과 자산 디렉터리만 전달한다. 실행 옵션 및 현재 탭의 기타 쿼리는 복사하지 않는다.
+    function mobileTarget(query) {
+      if (query.getAll('app').length > 1 || query.getAll('url').length > 1) throw new Error('duplicate');
+      const app = query.get('app');
+      if (app !== null && !/^[a-zA-Z0-9_-]{1,128}$/.test(app)) throw new Error('app');
+      const raw = query.get('url');
+      const site = new URL(raw === null ? 'https://zayapphome.com/' : raw);
+      if (!/^https?:$/.test(site.protocol) || site.username || site.password ||
+          site.port === '0' || /%(?:2f|5c|25|0.|1.|7f)/i.test(site.pathname) ||
+          (raw && /[\\\u0000-\u001f\u007f]/.test(raw))) throw new Error('site');
+      site.hash = '';
+      site.search = '';
+      if (!site.pathname.endsWith('/')) site.pathname += '/';
+      const launch = new URL('https://zayapphome.com/mobile/');
+      if (app) launch.searchParams.set('app', app);
+      if (raw !== null) launch.searchParams.set('url', site.href);
+      const native = site.host + site.pathname + (app ? '?app=' + encodeURIComponent(app) : '');
+      const web = new URL('https://zayapphome.com/');
+      web.search = launch.search;
+      return { app, site, launch, native, web };
+    }
+    const title = document.getElementById('title');
+    const site = document.getElementById('site');
+    const android = document.getElementById('android');
+    const web = document.getElementById('web');
+    try {
+      const query = new URLSearchParams(location.search);
+      if ([...query.keys()].some(key => key !== 'url' && key !== 'app')) throw new Error('query');
+      const target = mobileTarget(query);
+      title.textContent = target.app ? target.app + ' 열기' : '사이트 열기';
+      site.textContent = target.site.host + target.site.pathname;
+      web.href = target.web.href;
+      // 인증된 앱 링크를 웹뷰에서 가로채는 경우 사용자의 탭으로 직접 실행한다.
+      if (/Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android') {
+        android.href = 'intent://' + target.native +
+          '#Intent;scheme=zayapp;package=com.zaylab.zayapp;S.browser_fallback_url=' +
+          encodeURIComponent(target.web.href) + ';end';
+        android.hidden = false;
+      }
+    } catch {
+      title.textContent = '앱 주소를 확인해 주세요';
+      site.textContent = '올바른 QR코드를 다시 스캔해 주세요.';
+      web.textContent = 'ZayApp 홈으로 이동';
+    }
+  })();
+  </script>
+</body>
+</html>

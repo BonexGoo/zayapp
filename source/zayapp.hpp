@@ -160,6 +160,12 @@ public:
         String mNextSite;
         uint64 mSiteDeadline {0};
         bool mSitePainted {false};
+    #elif BOSS_ANDROID
+        /// @brief 앱 시작과 이후 새 링크 수신 모두 뷰 스레드에서 처리
+        bool OpenAndroidLink();
+        uint64 mNextLinkCheck {0};
+        bool mLinkReady {false};
+        bool mOpeningLink {false};
     #endif
     bool mNcLeftBorder {false};
     bool mNcTopBorder {false};
