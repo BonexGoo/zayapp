@@ -248,6 +248,33 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
         #pc-download-panel, #runtime-bar * { animation:none; transition:none; }
       }
     </style>
+    <style id="pc-launch-style">
+    #pc-launch-status {
+      position:fixed; z-index:2147483646; top:calc(env(safe-area-inset-top, 0px) + 18px);
+      left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 28px);
+      box-sizing:border-box; margin:0; padding:13px 20px; border:1px solid #ffffff28;
+      border-radius:16px; background:#17243b; color:#fff; pointer-events:none;
+      box-shadow:0 6px 24px #0b1d3e33,0 2px 5px #0b1d3e14;
+      font:600 15px/1.45 SUIT,Pretendard,"Malgun Gothic",system-ui,sans-serif;
+      word-break:keep-all; text-align:start;
+    }
+    #pc-launch-status[hidden] { display:none; }
+    #pc-launch-status:not([hidden]) { display:flex; align-items:center; gap:11px; }
+    #pc-launch-status::before {
+      content:""; flex:none; display:grid; place-items:center; box-sizing:border-box;
+      width:19px; height:19px; border-radius:50%; color:#132138; font:bold 14px/1 system-ui,sans-serif;
+    }
+    #pc-launch-status[data-state="loading"]::before {
+      border:2px solid #ffffff52; border-top-color:#fff; border-right-color:#99ccff;
+      animation:pc-launch-spin .75s linear infinite;
+    }
+    #pc-launch-status[data-state="success"]::before { content:"✓"; background:#75ebc0; }
+    #pc-launch-status[data-state="timeout"]::before { content:"!"; background:#ffd17b; }
+    @keyframes pc-launch-spin { to { transform:rotate(1turn); } }
+    @media (prefers-reduced-motion:reduce) {
+      #pc-launch-status[data-state="loading"]::before { animation:none; }
+    }
+    </style>
   </head>
   <body onload="init()" style="padding:0; margin:0; overflow:hidden;">
     <figure style="margin:0; display:flex; align-items:center; justify-content:center; z-index:9999;" id="qtspinner">
@@ -311,6 +338,7 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
       </section>
     </footer>
 
+    <div id="pc-launch-status" role="status" lang="ko" aria-live="polite" aria-atomic="true" hidden></div>
     <script id="zayapp-pc-launch">
       // ZayApp Windows 연동. Qt 로더와 WASM 실행 순서는 그대로 유지한다.
       (() => {
@@ -394,49 +422,118 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
           setPaused(true);
         }
 
-        function randomId() {
-          return Array.from(crypto.getRandomValues(new Uint8Array(16)),
-            byte => byte.toString(16).padStart(2, '0')).join('');
+        const notice = document.getElementById('pc-launch-status');
+        const noticeText = {
+          ko: {loading:'PC버전이 로딩중입니다.', success:'PC버전이 실행되었습니다.', timeout:'PC버전이 응답이 없습니다.'},
+        };
+        let hideTimer;
+        function showNotice(state) {
+          clearTimeout(hideTimer);
+          notice.hidden = !state;
+          if (!state) {
+            notice.textContent = '';
+            delete notice.dataset.state;
+            return;
+          }
+          notice.dataset.state = state;
+          notice.textContent = noticeText.ko[state];
+          if (state !== 'loading') hideTimer = setTimeout(() => showNotice(), 1000);
         }
 
-        let pending;
-        let requested = false;
-        function launch() {
-          if (window.__bossWebPaused) return;
-          const url = location.href;
-          const page = new URL(url);
-          if (page.username || page.password || page.href.length > 16384) return;
-          const id = randomId();
-          const proof = randomId();
+        const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          n => n.toString(16).padStart(2, '0')).join('');
+        let cancelLaunch;
+        function resetLaunch() {
+          cancelLaunch?.();
+          showNotice();
+        }
+        window.addEventListener('pagehide', resetLaunch);
 
-          // 재시도 시 이전 요청은 폐기한다. 다른 탭이나 과거 요청의 응답은 무시한다.
-          pending?.remove();
+        // ZayApp은 요청 페이지 주소와 일회용 입력란이 모두 일치할 때만 실행 확인값을 쓴다.
+        function requestPC(page, onReady) {
+          resetLaunch();
+          const original = location.href;
+          if (window !== window.top || !/^https?:$/.test(page.protocol) || page.origin !== location.origin ||
+              page.username || page.password || page.href.length > 16384) return false;
+
+          const id = randomId(), proof = randomId();
           const input = document.createElement('input');
-          pending = input;
-          input.type = 'text';
           input.id = 'zayapp_ack_' + id;
           input.className = 'zayapp-ack';
           input.tabIndex = -1;
           input.autocomplete = 'off';
           input.spellcheck = false;
-          input.setAttribute('aria-label', '제이앱 PC 실행 확인');
-          function acknowledge() {
-            if (pending !== input || !input.isConnected || input.value !== proof || location.href !== url) return;
-            pending = null;
-            input.remove();
-            showPcDialog();
+          input.setAttribute('aria-label', 'ZayApp PC');
+          // 직접 실행 시 앱 선택 정보만 잠시 반영한다. 페이지 이동이나 방문 기록 추가는 없다.
+          if (original !== page.href) {
+            try { history.replaceState(history.state, '', page.href); }
+            catch { return false; }
           }
-          input.addEventListener('input', acknowledge);
-          input.addEventListener('change', acknowledge);
+          let poll, timer;
+          const deadline = performance.now() + 5000;
+          function dispose() {
+            if (cancelLaunch !== dispose) return;
+            cancelLaunch = null;
+            clearTimeout(timer);
+            clearInterval(poll);
+            input.removeEventListener('input', verify);
+            input.removeEventListener('change', verify);
+            document.removeEventListener('click', scrollSection);
+            input.remove();
+            if (original !== page.href && location.href === page.href) {
+              try { history.replaceState(history.state, '', original); } catch {}
+            }
+          }
+          function finish(ok) {
+            if (cancelLaunch !== dispose) return;
+            dispose();
+            if (ok && onReady) {
+              showNotice();
+              onReady();
+            } else showNotice(ok ? 'success' : 'timeout');
+          }
+          // 확인 대기 중 목차를 눌러도 주소가 바뀌어 PC 응답이 유실되지 않도록 한다.
+          function scrollSection(event) {
+            const link = event.target.closest?.('a[href^="#"]');
+            if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+                event.metaKey || event.altKey || event.shiftKey) return;
+            const section = document.getElementById(link.hash.slice(1));
+            if (!section) return;
+            event.preventDefault();
+            section.scrollIntoView();
+            section.focus({preventScroll:true});
+          }
+          function verify(event) {
+            if (cancelLaunch !== dispose) return;
+            if (!input.isConnected || location.href !== page.href) return resetLaunch();
+            if (event && performance.now() >= deadline) return finish(false);
+            if (input.value === proof) finish(true);
+          }
+          cancelLaunch = dispose;
+          input.addEventListener('input', verify);
+          input.addEventListener('change', verify);
+          document.addEventListener('click', scrollSection);
           document.body.append(input);
+          showNotice('loading');
+          // UI Automation이 DOM 이벤트 없이 값만 바꾸는 경우도 함께 감지한다.
+          poll = setInterval(verify, 100);
+          timer = setTimeout(() => {
+            verify(); // 마지막 검사 직후 이벤트 없이 기록된 확인값도 읽는다.
+            if (cancelLaunch === dispose) finish(false);
+          }, 5000);
 
           const link = document.createElement('a');
-          // 공유 링크는 호스트와 경로만으로 실행된다. 웹에서만 현재 탭의 실행 확인 정보를 끝에 붙인다.
           link.href = 'zayapp://' + page.href.slice(page.protocol.length + 2)
             + '#zayapp-ack=' + page.protocol.slice(0, -1) + '.' + id + '.' + proof;
+          try { link.click(); } catch { /* 차단되면 응답이 없으므로 동일한 5초 타이머로 끝낸다. */ }
+          return true;
+        }
+
+        let requested = false;
+        function launch() {
+          if (window.__bossWebPaused) return;
           requested = true;
-          try { link.click(); }
-          catch { /* 브라우저 정책으로 차단되어도 WASM은 계속 실행한다. */ }
+          requestPC(new URL(location.href), showPcDialog);
         }
 
         // 브라우저가 자동 호출을 막은 경우 사용자가 직접 다시 시도할 수 있다.
@@ -450,6 +547,14 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
           button.addEventListener('click', launch);
           title.append(button);
         }
+
+        // 기본은 웹 전용이다. 최상위 쿼리에 &pc우선이 있을 때만 자동으로 PC 실행을 시도한다.
+        // 원본 주소는 PC가 같은 탭을 확인하는 데 사용하므로 다시 인코딩하지 않는다.
+        const pcFirst = location.search.slice(1).split('&').some(part => {
+          try { return /^pc우선$/i.test(decodeURIComponent(part)); }
+          catch { return false; }
+        });
+        if (!pcFirst) return;
 
         function autoLaunch() {
           if (document.visibilityState !== 'visible') return;
