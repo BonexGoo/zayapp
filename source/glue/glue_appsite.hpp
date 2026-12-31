@@ -50,6 +50,11 @@ inline bool asset(const String& path) {
 struct Install {
     std::vector<String> dirs,files;
     bool done=false;
+    String error, failedPath;
+    bool fail(chars reason, const String& path) {
+        error=reason; failedPath=path;
+        return false;
+    }
     bool make(const String& path) {
         if(F::folder(path)) return true;
         if(!F::make(path,true)) return false;
@@ -65,7 +70,9 @@ struct Install {
         return false;
     }
     bool save(const String& target,const String& text) {
-        if(!target || F::file(target) || !F::write(target,text)) return false;
+        if(!target || !F::detail::replace(target,false,text.Length(),[&](id_file out) {
+            return File::Write(out,(bytes)(chars)text,text.Length())==text.Length();
+        })) return false;
         files.push_back(target);
         return true;
     }
@@ -75,22 +82,50 @@ struct Install {
         for(auto i=dirs.rbegin();i!=dirs.rend();++i) File::RemoveDir(WString::FromChars(*i));
     }
 };
-inline bool loadAsset(Install& tx,const String& name, const String& target, sint64 expected) {
-    if(!target || !tx.parent(target) || F::file(target) || F::folder(target)) return false;
+// Git can convert text line endings after the index was generated. Accept
+// only the exact alternate length of a uniform LF or CRLF license. Never
+// rewrite its contents or relax the size test for images, fonts or sounds.
+inline bool licenseSize(const String& path,bytes data,sint32 size,sint64 expected) {
+    if(path.Left(5)!="font/" || path.Right(12).CompareNoCase("-LICENSE.txt")) return false;
+    sint32 lf=0,cr=0;
+    for(sint32 i=0;i<size;++i) {
+        const auto c=data[i];
+        if(c=='\n') ++lf;
+        else if(c=='\r') {
+            if(i+1==size || data[i+1]!='\n') return false;
+            ++cr;
+        } else if(c<32 && c!='\t') return false;
+    }
+    return lf>0 && ((!cr && size+lf==expected) || (cr==lf && size-cr==expected));
+}
+inline bool loadAsset(Install& tx,const String& name, const String& target, sint64 expected,
+                      const String& relativeName=String()) {
+    if(!target || !tx.parent(target) || F::file(target) || F::folder(target)) return tx.fail("write",name);
     auto src=Asset::OpenForRead(name);
-    if(!src) return false;
+    if(!src) return tx.fail("read",name);
     const auto size=Asset::Size(src);
     bool ok=false;
-    if(size>0 && size<=128*1024*1024 && (expected<0 || expected==size)) {
+    chars error="read";
+    if(size>0 && size<=128*1024*1024) {
         buffer data=Buffer::Alloc(BOSS_DBG size);
         if(data) {
-            ok=Asset::Read(src,(uint08*)data,size)==size && F::writeBytes(target,(bytes)data,size);
+            if(Asset::Read(src,(uint08*)data,size)==size) {
+                if(expected>=0 && expected!=size && !licenseSize(relativeName,(bytes)data,size,expected))
+                    error="size";
+                else {
+                    ok=F::detail::replace(target,false,size,[&](id_file out) {
+                        return File::Write(out,(bytes)data,size)==size;
+                    });
+                    error="write";
+                }
+            }
             Buffer::Free(data);
         }
     }
     Asset::Close(src);
-    if(ok) tx.files.push_back(target);
-    return ok;
+    if(!ok) return tx.fail(error,name);
+    tx.files.push_back(target);
+    return true;
 }
 inline bool collect(const String& root,const String& path,Context& rows,sint32 depth=0) {
     const auto dir=F::join(root,path,false);
@@ -120,8 +155,8 @@ inline bool collect(const String& root,const String& path,Context& rows,sint32 d
 }
 } // detail
 
-inline bool init(const String& rootAbs,const String& id,const String& assetBase,
-                 const String& sourceIconId=String()) {
+inline bool initInto(detail::Install& tx,const String& rootAbs,const String& id,
+                     const String& assetBase,const String& sourceIconId) {
     using namespace detail;
     if(!validId(id) || (sourceIconId && !validId(sourceIconId))) return false;
     String prefix=assetBase;
@@ -134,30 +169,31 @@ inline bool init(const String& rootAbs,const String& id,const String& assetBase,
     const String fallback=String::FromAsset(prefix+"widget/resources.json");
     if(fallback && !GlueText::load(kit,fallback)) return false;
     const auto& list=hasIndex ? manifest("list") : kit("list");
-    Install tx;
-    if(!list.LengthOfIndexable() || !tx.make(rootAbs)) return false;
+    if(!list.LengthOfIndexable()) return tx.fail("read","zayapp_index.json");
+    if(!tx.make(rootAbs)) return tx.fail("write",id);
     const String root=F::join(rootAbs,"",false);
     if(!root) return false;
     for(const auto name:headers) if(F::file(F::join(root,name))) return false;
     if(F::file(F::join(root,"zayapp_index.json"))) return false;
     for(const auto name:roots) if(F::folder(F::join(root,name))) return false;
-    for(const auto name:roots) if(!tx.make(F::join(root,name))) return false;
+    for(const auto name:roots) if(!tx.make(F::join(root,name))) return tx.fail("write",name);
     bool hasIcon=false;
     for(sint32 i=0;i<list.LengthOfIndexable();++i) {
         const auto path=GlueText::decoded(list[i]("path").GetText());
         if(path.Left(7)=="widget/") continue;
-        if(!asset(path)) return false;
+        if(!asset(path)) return tx.fail("invalid",path);
         String dest=path;
         if(sourceIconId) for(const auto suffix:{".png","_512.png"})
             if(path=="image/icon/"+sourceIconId+suffix) dest="image/icon/"+id+suffix;
         if(dest=="image/icon/"+id+".png") hasIcon=true;
-        if(!loadAsset(tx,prefix+path,F::join(root,dest),list[i]("size").GetInt(-1))) return false;
+        if(!loadAsset(tx,prefix+path,F::join(root,dest),list[i]("size").GetInt(-1),path)) return false;
     }
-    if(sourceIconId && !hasIcon) return false;
+    if(sourceIconId && !hasIcon) return tx.fail("read","image/icon/"+sourceIconId+".png");
     const String bat="rebuild_zayapp_index.bat";
     const String target=F::join(root,bat);
     const auto builder=GlueText::decoded(kit("builder").GetText());
-    if(builder ? !tx.save(target,builder) : !loadAsset(tx,prefix+bat,target,-1)) return false;
+    if(builder) { if(!tx.save(target,builder)) return tx.fail("write",bat); }
+    else if(!loadAsset(tx,prefix+bat,target,-1)) return false;
     Context deck;
     deck.At("version").Set("zayapp_deck_v1");
     deck.At("focus").Set("-1",-1,false);
@@ -169,8 +205,15 @@ inline bool init(const String& rootAbs,const String& id,const String& assetBase,
         " · ZayApp</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"+
         (hasIcon ? "<link rel=\"icon\" href=\"image/icon/"+id+".png\">" : String())+
         "</head><body><h1>"+id+"</h1><p>Open this site in ZayApp.</p></body></html>\r\n";
-    tx.done=tx.save(F::join(root,"zayapp_deck.json"),deck.SaveJson())
-        && tx.save(F::join(root,"index.html"),html);
+    if(!tx.save(F::join(root,"zayapp_deck.json"),deck.SaveJson())) return tx.fail("write","zayapp_deck.json");
+    if(!tx.save(F::join(root,"index.html"),html)) return tx.fail("write","index.html");
+    return true;
+}
+
+inline bool init(const String& rootAbs,const String& id,const String& assetBase,
+                 const String& sourceIconId=String()) {
+    detail::Install tx;
+    tx.done=initInto(tx,rootAbs,id,assetBase,sourceIconId);
     return tx.done;
 }
 
@@ -221,8 +264,10 @@ inline bool inventory(const String& root,Names& names,bool verify) {
 }
 } // detail
 
-inline bool snapshot(const String& fromAbs,const String& toAbs,bool replace=false) {
+inline bool snapshot(const String& fromAbs,const String& toAbs,bool replace=false,
+                     detail::Install* creating=nullptr) {
     using namespace detail;
+    if(creating && replace) return false;
     const auto from=F::join(fromAbs,"",false);
     Names files;
     if(!from || !inventory(from,files,false)) return false;
@@ -275,6 +320,12 @@ inline bool snapshot(const String& fromAbs,const String& toAbs,bool replace=fals
             if(ok) File::Remove(WString::FromChars(item.backup));
             else File::Rename(WString::FromChars(item.backup),WString::FromChars(item.target));
         }
+    }
+    if(ok && creating) {
+        // An initial R0 belongs to its outer creation until state.json is saved.
+        creating->dirs.insert(creating->dirs.end(),tx.dirs.begin(),tx.dirs.end());
+        for(const auto& item:changes) creating->files.push_back(item.target);
+        creating->files.push_back(F::join(to,"zayapp_index.json",false));
     }
     tx.done=ok;
     return ok;

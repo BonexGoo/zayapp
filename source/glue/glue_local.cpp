@@ -227,6 +227,71 @@ bool commit(const String& dir,const String& id,const String& zay,const String& d
     }
     return false;
 }
+
+// BEGIN CREATE
+// Older widgets made these directories before they could copy the site.
+// Allow only that unfinished layout, with no user content or state marker.
+bool emptyProjectShell(const String& dir,const String& guard) {
+    using File=Platform::File;
+    if(File::Search(dir,nullptr,nullptr,false)<0) return false;
+    for(const auto& name:F::list(dir)) {
+        if(name!=".genzay") return false;
+        const auto priv=F::join(dir,name,false);
+        if(!F::folder(priv) || File::Search(priv,nullptr,nullptr,false)<0) return false;
+        for(const auto& part:F::list(priv)) {
+            const auto path=F::join(priv,part,false);
+            if(part=="web.config") {
+                uint64 size=0;
+                if(!F::file(path) || File::GetAttributes(WString::FromChars(path),&size)<0
+                    || size!=uint64(guard.Length()) || F::read(path)!=guard) return false;
+            } else if((part!="revisions" && part!="references") || !F::folder(path)
+                || File::Search(path,nullptr,nullptr,false)!=0) return false;
+        }
+    }
+    return true;
+}
+
+// The widget supplies the seed and initial book. Keep the old session until
+// the new R0, its index and the final marker have all been written and read.
+String createProject(AppSite::detail::Install& tx,const String& root,const String& id,
+                     const String& icon,const String& lang,const String& base,
+                     const String& guard,const String& zay,const String& dom,
+                     const String& state,String& failedPath) {
+    if(!AppSite::detail::validId(id) || !F::folder(root)) return "invalid";
+    const auto dir=F::join(root,id);
+    if(!dir) return "invalid";
+    if(F::file(dir)) return "conflict";
+    if(F::folder(dir)) {
+        if(F::file(F::join(dir,".genzay/state.json",false))) return "exists";
+        if(!emptyProjectShell(dir,guard)) return "conflict";
+    }
+    if(!guard || !state || state=="{}" || !T::document(zay,dom)) return "template";
+    failedPath=id;
+    if(!tx.make(dir)) return "write";
+    for(chars part:{".genzay",".genzay/revisions",".genzay/references"}) {
+        failedPath=part;
+        if(!tx.make(F::join(dir,part))) return "write";
+    }
+    failedPath=".genzay/web.config";
+    const auto config=F::join(dir,failedPath);
+    if(F::file(config)) { if(F::read(config)!=guard) return "conflict"; }
+    else if(!tx.save(config,guard)) return "write";
+    if(!AppSite::initInto(tx,dir,id,"",icon)) {
+        failedPath=tx.failedPath;
+        return tx.error.Length()?tx.error:String("init");
+    }
+    failedPath.Empty();
+    const auto meta=String("{\"lang\":")+T::quoted(lang)+"}";
+    if(!commit(dir,id,zay,dom,"","","0",meta,base)) return "commit";
+    tx.files.push_back(F::join(dir,"widget/"+id+".zay",false));
+    tx.files.push_back(F::join(dir,"widget/"+id+".json",false));
+    tx.files.push_back(F::join(dir,"zayapp_index.json",false));
+    if(!AppSite::snapshot(dir,F::join(dir,".genzay/revisions/0"),false,&tx)) return "snapshot";
+    const auto marker=F::join(dir,".genzay/state.json");
+    if(!tx.save(marker,state) || F::read(marker)!=state) return "state";
+    return "ok";
+}
+// END CREATE
 } // namespace
 
 bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
@@ -491,6 +556,25 @@ bool GlueLocal::Register(ZaySon& zay,const ZayGlue::Bindings& ctx) {
         if(!op.Length())ok(p,true);
         else if(!w.active()) {ok(p,false);return;}
         else if(op=="brain")answer(p,SiteBrain::enabled(w.root)?"local-v1":"off");
+        else if(op=="project.v1") ok(p,true);
+        else if(op=="project.create") {
+            // [Id][Seed DOM][Live DOM][Language][Source icon]
+            const auto seed=w.dom(arg(p,2)), book=w.dom(arg(p,3));
+            if(!seed || !book || !w.root || p.ParamCount()!=6) {answer(p,"invalid");return;}
+            const auto state=saveValues(seed+".book");
+            AppSite::detail::Install tx;
+            String failedPath;
+            const auto result=createProject(tx,w.root,id,arg(p,5),arg(p,4),w.deployment.field("url"),
+                DOM::GetComment(seed+".guard"),DOM::GetComment(seed+".starter_zay"),
+                DOM::GetComment(seed+".starter_dom"),state,failedPath);
+            text(seed+".path",failedPath);
+            if(result!="ok") {answer(p,result);return;}
+            const auto marker=w.path(id+"/.genzay/state.json");
+            if(!marker || !loadValues(book,state)) {answer(p,"state");return;}
+            w.statePath=marker; w.stateBytes=state; w.syncName.Empty(); w.syncText.Empty();
+            tx.done=true;
+            answer(p,"ok");
+        }
         else if(op=="brain.recall") {
             ok(p,w.put(arg(p,2),SiteBrain::recall(w.root,id,w.memo(arg(p,3)))));
         } else if(op=="brain.remember") {
