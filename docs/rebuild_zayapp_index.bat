@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-rem Only index public AppSite asset folders. Skip private folders.
+rem ZayApp WASM docs root: index main/ and public AppSite assets.
 rem Usage: rebuild_zayapp_index.bat [--no-pause]
 set "ZAYAPP_INDEX_SELF=%~f0"
 set "ZAYAPP_INDEX_ROOT=%~dp0"
@@ -44,8 +44,8 @@ try {
     $skippedIndexRoots = 0
     $indexBuilderName = 'rebuild_zayapp_index.bat'
 
-    # Public AppSite v1 assets only, never the private project folder.
-    $publicDirs = @('apng', 'font', 'image', 'sound', 'widget')
+    # Include the runtime assets as well as the five AppSite folders.
+    $publicDirs = @('main', 'apng', 'font', 'image', 'sound', 'widget')
     foreach ($folder in $rootInfo.GetDirectories()) {
         if ($publicDirs -cnotcontains $folder.Name) { continue }
         if (($folder.Attributes -band $reparsePoint) -ne 0) {
@@ -105,7 +105,20 @@ try {
         }
     }
 
-    # Keep list an array even with zero or one file. Paths use ordinal sorting.
+    # Check the scanned entries before touching the last working manifest.
+    if ($byPath.Count -eq 0) {
+        throw 'No assets found. The previous index was not changed.'
+    }
+    if ([IO.File]::Exists([IO.Path]::Combine($root, 'zayapp.wasm')) -or
+        [IO.Directory]::Exists([IO.Path]::Combine($root, 'main'))) {
+        foreach ($path in @('main/widget/main.zay', 'main/widget/main.json')) {
+            if (-not $byPath.ContainsKey($path) -or $byPath[$path].size -eq '0') {
+                throw ('Missing or empty WASM runtime asset: ' + $path)
+            }
+        }
+    }
+
+    # Keep the list an array even with one file. Paths use ordinal sorting.
     $entries = [Collections.Generic.List[object]]::new()
     foreach ($entry in $byPath.Values) {
         $entries.Add($entry)
